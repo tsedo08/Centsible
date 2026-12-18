@@ -1,5 +1,7 @@
 import math
 from urllib.parse import quote
+from html import escape
+import random
 import os
 import sqlite3
 import datetime as dt
@@ -11,7 +13,11 @@ from jinja2 import DictLoader
 from werkzeug.security import generate_password_hash, check_password_hash
 
 DB_PATH = os.environ.get("DB_PATH", "finance.db")
-CURRENCIES = ["KRW", "MNT"]
+CURRENCIES = ["KRW", "MNT", "USD", "EUR", "JPY", "CNY", "GBP", "AUD", "CAD", "CHF", "HKD", "SGD", "NZD",
+              "INR", "PKR", "BDT", "LKR", "NPR", "THB", "VND", "IDR", "MYR", "PHP", "TWD", "KZT", "RUB",
+              "UAH", "TRY", "AED", "SAR", "QAR", "KWD", "ILS", "EGP", "ZAR", "NGN", "KES", "MXN", "BRL",
+              "ARS", "CLP", "COP", "PEN", "SEK", "NOK", "DKK", "PLN", "CZK", "HUF"]
+ZERO_DECIMAL = {"KRW", "MNT", "JPY", "VND", "IDR", "CLP"}
 CATEGORIES = ["Food", "Transport", "Housing", "Tuition/School", "Phone/Internet",
               "Shopping", "Health", "Entertainment", "Transfer", "Salary/Allowance", "Other"]
 TIMEZONES = sorted(z for z in available_timezones() if "/" in z)
@@ -24,6 +30,22 @@ STRINGS = {
     "app": ("Centsible", "Centsible", "Centsible", "Centsible", "Centsible", "Centsible"),
     "tips": ("Tips & Quotes", "Зөвлөгөө ба ишлэл", "팁과 명언", "理财建议与名言", "Consejos y citas", "Conseils et citations"),
     "pie_title": ("Spending breakdown", "Зарлагын задаргаа", "지출 구성", "支出构成", "Desglose de gastos", "Répartition des dépenses"),
+    "tip_of_day": ("Tip of the day", "Өдрийн зөвлөгөө", "오늘의 팁", "今日建议", "Consejo del día", "Conseil du jour"),
+    "theme": ("Theme", "Загвар", "테마", "主题", "Tema", "Thème"),
+    "light": ("Light", "Гэрэлтэй", "라이트", "浅色", "Claro", "Clair"),
+    "dark": ("Dark", "Харанхуй", "다크", "深色", "Oscuro", "Sombre"),
+    "custom_category": ("Your own category (if Other)", "Өөрийн ангилал (Бусад бол)", "직접 입력 카테고리 (기타 선택 시)", "自定义分类（选择其他时）", "Tu propia categoría (si eliges Otro)", "Votre propre catégorie (si Autre)"),
+    "chart_type": ("Chart type", "Диаграммын төрөл", "차트 유형", "图表类型", "Tipo de gráfico", "Type de graphique"),
+    "chart_pie": ("Pie", "Дугуй", "원형", "饼图", "Circular", "Camembert"),
+    "chart_donut": ("Donut", "Цагираг", "도넛", "环形图", "Anillo", "Anneau"),
+    "chart_bar": ("Bar", "Багана", "막대", "柱状图", "Barras", "Barres"),
+    "summary": ("Summary", "Товч", "요약", "概览", "Resumen", "Résumé"),
+    "recent_transactions": ("Recent transactions", "Сүүлийн гүйлгээнүүд", "최근 거래", "最近交易", "Transacciones recientes", "Transactions récentes"),
+    "quick_access": ("Quick access", "Шуурхай хандалт", "빠른 실행", "快捷操作", "Acceso rápido", "Accès rapide"),
+    "monthly_report": ("Monthly report", "Сарын тайлан", "월간 리포트", "月度报告", "Informe mensual", "Rapport mensuel"),
+    "daily_spending": ("Daily spending", "Өдрийн зарлага", "일별 지출", "每日支出", "Gasto diario", "Dépenses quotidiennes"),
+    "new_expense": ("+ New expense", "+ Шинэ зарлага", "+ 지출 추가", "+ 新增支出", "+ Nuevo gasto", "+ Nouvelle dépense"),
+    "set_budget": ("+ Set budget", "+ Төсөв тогтоох", "+ 예산 설정", "+ 设置预算", "+ Nuevo presupuesto", "+ Définir un budget"),
     "dashboard": ("Dashboard", "Хяналтын самбар", "대시보드", "仪表板", "Panel", "Tableau de bord"),
     "settings": ("Settings", "Тохиргоо", "설정", "设置", "Configuración", "Paramètres"),
     "logout": ("Log out", "Гарах", "로그아웃", "退出", "Cerrar sesión", "Se déconnecter"),
@@ -101,7 +123,9 @@ LOGO = ('<svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">'
 FAVICON = "data:image/svg+xml," + quote(LOGO)
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("SECRET_KEY", "dev-only-change-me")
+_key_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "secret_key.txt")
+app.secret_key = os.environ.get("SECRET_KEY") or (
+    open(_key_file).read().strip() if os.path.exists(_key_file) else "dev-only-change-me")
 
 
 def t(key):
@@ -111,42 +135,99 @@ def t(key):
 
 # ---------- templates ----------
 BASE = """<!doctype html>
-<html lang="{{ session.get('lang', 'en') }}"><head><meta charset="utf-8">
+<html lang="{{ session.get('lang', 'en') }}" data-theme="{{ theme() }}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" href="{{ FAVICON }}">
 <title>{{ title }} · {{ t('app') }}</title>
 <style>
-body{font-family:system-ui,sans-serif;margin:0;background:#f5f6f8;color:#1d2330}
-header{background:#fff;border-bottom:1px solid #e3e6ec;padding:12px 16px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}
-main{max-width:900px;margin:0 auto;padding:16px}
-.card{background:#fff;border:1px solid #e3e6ec;border-radius:12px;padding:16px;margin-bottom:16px}
-input,select,button{font:inherit;padding:8px;border:1px solid #d0d5dd;border-radius:8px}
-button{background:#2f6fed;color:#fff;border:none;cursor:pointer;font-weight:600}
+:root{--bg:#0e1014;--side:#14171d;--card:#1a1e26;--line:#272d38;--text:#e6e9ef;--muted:#8b93a1;--accent:#19d3a2;--inc:#34d399;--exp:#f87171;--warn:#fbbf24;--input:#0e1014;--hole:#1a1e26;--flash:#3b2f0d}
+html[data-theme="light"]{--bg:#f4f5f8;--side:#ffffff;--card:#ffffff;--line:#e3e6ec;--text:#1d2330;--muted:#6b7280;--accent:#0f9f7a;--inc:#15803d;--exp:#b91c1c;--warn:#b45309;--input:#ffffff;--hole:#ffffff;--flash:#fef3c7}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--text);font-size:15px}
+a{color:var(--accent);text-decoration:none}
+h2,h3,h4{margin:0 0 12px;font-weight:600}
+h3{font-size:1rem}
+.shell{display:grid;grid-template-columns:220px 1fr;min-height:100vh}
+.side{background:var(--side);border-right:1px solid var(--line);padding:20px 14px;display:flex;flex-direction:column;gap:18px}
+.brand{display:flex;align-items:center;gap:8px;font-weight:700;color:var(--text);font-size:1.1rem;padding:0 6px}
+.me{text-align:center;padding:8px 0}
+.avatar{width:56px;height:56px;border-radius:50%;background:var(--accent);color:#06241c;display:flex;align-items:center;justify-content:center;margin:0 auto 8px;font-size:1.3rem;font-weight:700}
+.who{color:var(--muted);font-size:.8rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.side nav{display:flex;flex-direction:column;gap:4px}
+.side nav a{color:var(--text);padding:10px 12px;border-radius:10px}
+.side nav a.on,.side nav a:hover{background:var(--card);color:var(--accent)}
+.langs{margin-top:auto;font-size:.8rem;display:flex;flex-wrap:wrap;gap:8px}
+.langs a{color:var(--muted)}
+.main{padding:20px 24px;min-width:0}
+.topbar{display:flex;justify-content:flex-end;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:16px;color:var(--muted);font-size:.9rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:16px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.quick-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+.qbtn{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:14px;color:var(--text);text-align:center;font-weight:600}
+.qbtn:hover{border-color:var(--accent);color:var(--accent)}
+input,select,button{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--input);color:var(--text)}
+button{background:var(--accent);color:#06241c;border:none;cursor:pointer;font-weight:700}
 form.grid{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end}
-form.grid label{display:flex;flex-direction:column;font-size:.8rem;color:#6b7280}
+form.grid label{display:flex;flex-direction:column;font-size:.8rem;color:var(--muted)}
 table{width:100%;border-collapse:collapse;font-size:.9rem}
-th,td{text-align:left;padding:8px;border-bottom:1px solid #e3e6ec}
+th,td{text-align:left;padding:9px 6px;border-bottom:1px solid var(--line)}
+th{color:var(--muted);font-weight:500}
 td.r,th.r{text-align:right;white-space:nowrap}
-.inc{color:#15803d}.exp{color:#b91c1c}
-.bar{background:#e3e6ec;border-radius:6px;height:10px;overflow:hidden;margin:4px 0 12px}
-.bar>div{background:#2f6fed;height:100%}
-.warn{color:#b45309;font-weight:600}.over{color:#b91c1c;font-weight:600}
-.flash{background:#fef3c7;padding:8px 12px;border-radius:8px;margin-bottom:12px}
+.inc{color:var(--inc)}.exp{color:var(--exp)}
+.bar{background:var(--line);border-radius:6px;height:10px;overflow:hidden;margin:4px 0 12px}
+.bar>div{background:var(--accent);height:100%}
+.warn{color:var(--warn);font-weight:600}.over{color:var(--exp);font-weight:600}
+.flash{background:var(--flash);padding:8px 12px;border-radius:8px;margin-bottom:12px}
+.hole{fill:var(--hole)}
+.guest{padding:12px 16px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;border-bottom:1px solid var(--line);background:var(--side)}
+.guest-wrap{max-width:900px;margin:0 auto;padding:16px}
+@media (max-width:760px){.shell{grid-template-columns:1fr}.side{border-right:none;border-bottom:1px solid var(--line)}.grid2{grid-template-columns:1fr}}
 </style></head><body>
-<header><strong style="display:flex;align-items:center;gap:8px">{{ LOGO | safe }}{{ t('app') }}</strong>
-<span><a href="{{ url_for('tips') }}">{{ t('tips') }}</a> · {% for code, name in LANGS.items() %}<a href="{{ url_for('set_lang', code=code) }}">{{ name }}</a> {% endfor %}</span>
-<span>
+{% macro controls() -%}
 <form method="post" action="{{ url_for('set_tz') }}" style="display:inline">
 <select id="tzsel" name="tz" onchange="this.form.submit()" aria-label="Time zone">{% for z in TIMEZONES %}<option value="{{ z }}" {{ 'selected' if z == current_tz() }}>{{ z }}</option>{% endfor %}</select>
 </form>
-<span id="clock" style="font-variant-numeric:tabular-nums;margin-left:6px"></span>
-</span>
-{% if session.get('uid') %}<nav><a href="{{ url_for('dashboard') }}">{{ t('dashboard') }}</a> · <a href="{{ url_for('settings') }}">{{ t('settings') }}</a> · <a href="{{ url_for('logout') }}">{{ t('logout') }}</a></nav>{% endif %}
-</header>
-<main>
+<span id="clock" style="font-variant-numeric:tabular-nums"></span>
+{%- endmacro %}
+{% if session.get('uid') %}
+<div class="shell">
+<aside class="side">
+  <a class="brand" href="{{ url_for('dashboard') }}">{{ LOGO | safe }}<span>{{ t('app') }}</span></a>
+  <div class="me"><div class="avatar">{{ me_initial() }}</div><div class="who">{{ me_email() }}</div></div>
+  <nav>
+    <a href="{{ url_for('dashboard') }}" class="{{ 'on' if request.endpoint == 'dashboard' }}">{{ t('dashboard') }}</a>
+    <a href="{{ url_for('tips') }}" class="{{ 'on' if request.endpoint == 'tips' }}">{{ t('tips') }}</a>
+    <a href="{{ url_for('settings') }}" class="{{ 'on' if request.endpoint == 'settings' }}">{{ t('settings') }}</a>
+    <a href="{{ url_for('logout') }}">{{ t('logout') }}</a>
+  </nav>
+  <div class="langs">{% for code, name in LANGS.items() %}<a href="{{ url_for('set_lang', code=code) }}">{{ name }}</a>{% endfor %}</div>
+</aside>
+<div class="main">
+<div class="topbar">{{ controls() }}</div>
+{% else %}
+<div class="guest">
+  <a class="brand" href="{{ url_for('login') }}">{{ LOGO | safe }}{{ t('app') }}</a>
+  <div class="topbar" style="margin:0">{{ controls() }}</div>
+  <div class="langs"><a href="{{ url_for('tips') }}">{{ t('tips') }}</a>{% for code, name in LANGS.items() %}<a href="{{ url_for('set_lang', code=code) }}">{{ name }}</a>{% endfor %}</div>
+</div>
+<div class="guest-wrap">
+{% endif %}
 {% for m in get_flashed_messages() %}<div class="flash">{{ m }}</div>{% endfor %}
 {% block content %}{% endblock %}
-</main>
+{% if session.get('uid') %}
+</div></div>
+{% else %}
+</div>
+{% endif %}
+{% set tip, quote = tip_quote() %}
+<div id="tipModal" style="position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:50;padding:16px">
+<div class="card" style="max-width:440px;width:100%;position:relative;margin:0">
+<button type="button" onclick="document.getElementById('tipModal').remove()" aria-label="Close" style="position:absolute;top:8px;right:8px;background:none;color:var(--text);font-size:1.3rem;padding:0 6px">&times;</button>
+<h3 style="margin-top:0">{{ t('tip_of_day') }}</h3>
+<p><strong>{{ tip[0] }}</strong>: {{ tip[1] }}</p>
+<hr style="border:0;border-top:1px solid var(--line)">
+<blockquote style="margin:12px 0 0;padding-left:12px;border-left:3px solid var(--accent)"><em>&ldquo;{{ quote[0] }}&rdquo;</em><div style="color:var(--muted);font-size:.85rem">&mdash; {{ quote[1] }}</div></blockquote>
+</div></div>
 <script>
 (function () {
   var el = document.getElementById('clock'), sel = document.getElementById('tzsel');
@@ -172,62 +253,88 @@ AUTH = """{% extends "base.html" %}{% block content %}
 {% endblock %}"""
 
 DASHBOARD = """{% extends "base.html" %}{% block content %}
-<div class="card">
+<div class="card" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+<h2 style="margin:0">{{ t('dashboard') }}</h2>
 <form method="get" class="grid"><label>{{ t('month') }} <input type="month" name="month" value="{{ month }}"></label><button>{{ t('show') }}</button></form>
 </div>
 
-<div class="card"><h3>{{ t('totals_for') }} {{ month }}</h3>
-<table><tr><th>{{ t('currency') }}</th><th class="r">{{ t('income') }}</th><th class="r">{{ t('expenses') }}</th><th class="r">{{ t('net') }}</th></tr>
-{% for cur in currencies %}
-<tr><td>{{ cur }}</td>
-<td class="r inc">{{ totals[cur]['inc'] | money(cur) }}</td>
-<td class="r exp">{{ totals[cur]['exp'] | money(cur) }}</td>
-<td class="r">{{ (totals[cur]['inc'] - totals[cur]['exp']) | money(cur) }}</td></tr>
-{% endfor %}</table></div>
+<div class="card"><h3>{{ t('quick_access') }}</h3>
+<div class="quick-grid">
+<a class="qbtn" href="#add-tx">{{ t('new_expense') }}</a>
+<a class="qbtn" href="#budget">{{ t('set_budget') }}</a>
+<a class="qbtn" href="#transfer">{{ t('log_transfer') }}</a>
+<a class="qbtn" href="{{ url_for('tips') }}">{{ t('tips') }}</a>
+</div></div>
 
-<div class="card"><h3>{{ t('pie_title') }}</h3>
-<form method="get" class="grid"><input type="hidden" name="month" value="{{ month }}">
+<div class="grid2">
+<div class="card"><h3>{{ t('summary') }} · {{ month }}</h3>
+<table>
+{% for c in currencies %}{% if totals[c]['inc'] or totals[c]['exp'] %}
+<tr><td>{{ c }} · {{ t('net') }}</td><td class="r">{{ (totals[c]['inc'] - totals[c]['exp']) | money(c) }}</td></tr>
+{% endif %}{% endfor %}
+<tr><td>{{ t('over_budget') }}</td><td class="r">{{ over_count }}</td></tr>
+<tr><td>{{ t('transfers_title') }}</td><td class="r">{{ transfers | length }}</td></tr>
+</table></div>
+
+<div class="card"><h3>{{ t('recent_transactions') }}</h3>
+<table>
+<tr><th>{{ t('date') }}</th><th>{{ t('category') }}</th><th class="r">{{ t('amount') }}</th></tr>
+{% for tx in txs[:5] %}
+<tr><td>{{ tx.date }}</td><td>{{ cat_label(tx.category) }}</td>
+<td class="r {{ 'inc' if tx.type == 'income' else 'exp' }}">{{ '+' if tx.type == 'income' else '−' }}{{ tx.amount | money(tx.currency) }}</td></tr>
+{% else %}<tr><td colspan="3">{{ t('no_transactions') }}</td></tr>{% endfor %}
+</table></div>
+</div>
+
+<div class="card"><h3>{{ t('monthly_report') }}</h3>
+<form method="get" class="grid" style="margin-bottom:12px"><input type="hidden" name="month" value="{{ month }}">
 <label>{{ t('currency') }} <select name="cur" onchange="this.form.submit()">{% for c in currencies %}<option {{ 'selected' if c == cur }}>{{ c }}</option>{% endfor %}</select></label>
+<label>{{ t('chart_type') }} <select name="chart" onchange="this.form.submit()"><option value="pie" {{ 'selected' if chart == 'pie' }}>{{ t('chart_pie') }}</option><option value="donut" {{ 'selected' if chart == 'donut' }}>{{ t('chart_donut') }}</option><option value="bar" {{ 'selected' if chart == 'bar' }}>{{ t('chart_bar') }}</option></select></label>
 <noscript><button>{{ t('show') }}</button></noscript></form>
-{% if legend %}<div style="display:flex;gap:24px;flex-wrap:wrap;align-items:center">
-<div>{{ pie | safe }}</div>
-<ul style="list-style:none;padding:0;margin:0">{% for L in legend %}<li style="margin-bottom:6px"><span style="display:inline-block;width:12px;height:12px;background:{{ L.color }};border-radius:3px;margin-right:6px"></span>{{ L.label }}: {{ L.value | money(cur) }} ({{ L.pct }}%)</li>{% endfor %}</ul></div>
+<div class="grid2">
+<div><h4>{{ t('pie_title') }} · {{ cur }}</h4>
+{% if legend %}<div>{{ pie | safe }}</div>
+<ul style="list-style:none;padding:0;margin:8px 0 0">{% for L in legend %}<li style="margin-bottom:6px"><span style="display:inline-block;width:12px;height:12px;background:{{ L.color }};border-radius:3px;margin-right:6px"></span>{{ L.label }}: {{ L.value | money(cur) }} ({{ L.pct }}%)</li>{% endfor %}</ul>
 {% else %}<p>{{ t('no_expenses') }}</p>{% endif %}</div>
+<div><h4>{{ t('daily_spending') }} · {{ cur }}</h4>{% if daily %}{{ daily | safe }}{% else %}<p>{{ t('no_expenses') }}</p>{% endif %}</div>
+</div></div>
 
-<div class="card"><h3>{{ t('budgets') }}</h3>
-{% for b in budgets %}
-<div>{{ t('cat_' ~ b.category) }} ({{ b.currency }}): {{ b.spent | money(b.currency) }} {{ t('of') }} {{ b.limit_amount | money(b.currency) }}
-{% if b.pct >= 100 %}<span class="over">{{ t('over_budget') }}</span>{% elif b.pct >= 80 %}<span class="warn">{{ t('almost_limit') }}</span>{% endif %}</div>
-<div class="bar"><div style="width:{{ [b.pct, 100] | min }}%;{% if b.pct >= 100 %}background:#b91c1c{% elif b.pct >= 80 %}background:#b45309{% endif %}"></div></div>
-{% else %}<p>{{ t('no_budgets') }}</p>{% endfor %}
-<form method="post" action="{{ url_for('save_budget') }}" class="grid">
-<input type="hidden" name="month" value="{{ month }}">
-<label>{{ t('category') }} <select name="category">{% for c in categories %}<option value="{{ c }}">{{ t('cat_' ~ c) }}</option>{% endfor %}</select></label>
-<label>{{ t('currency') }} <select name="currency">{% for c in currencies %}<option>{{ c }}</option>{% endfor %}</select></label>
-<label>{{ t('monthly_limit') }} <input type="number" name="limit_amount" min="1" step="any" required></label>
-<button>{{ t('save_budget') }}</button></form></div>
-
-<div class="card"><h3>{{ t('add_transaction') }}</h3>
+<div class="card" id="add-tx"><h3>{{ t('add_transaction') }}</h3>
 <form method="post" action="{{ url_for('add_tx') }}" class="grid">
 <label>{{ t('date') }} <input type="date" name="date" required></label>
 <label>{{ t('type') }} <select name="type"><option value="expense">{{ t('expense') }}</option><option value="income">{{ t('income') }}</option></select></label>
 <label>{{ t('currency') }} <select name="currency">{% for c in currencies %}<option>{{ c }}</option>{% endfor %}</select></label>
+<label>{{ t('category') }} <select name="category">{% for c in categories %}<option value="{{ c }}">{{ cat_label(c) }}</option>{% endfor %}</select></label>
+<label>{{ t('custom_category') }} <input type="text" name="custom_category" maxlength="40"></label>
 <label>{{ t('amount') }} <input type="number" name="amount" min="0.01" step="any" required></label>
-<label>{{ t('category') }} <select name="category">{% for c in categories %}<option value="{{ c }}">{{ t('cat_' ~ c) }}</option>{% endfor %}</select></label>
 <label>{{ t('note') }} <input type="text" name="note" maxlength="120"></label>
 <button>{{ t('add') }}</button></form></div>
 
+<div class="card" id="budget"><h3>{{ t('budgets') }}</h3>
+{% for b in budgets %}
+<div>{{ cat_label(b.category) }} ({{ b.currency }}): {{ b.spent | money(b.currency) }} {{ t('of') }} {{ b.limit_amount | money(b.currency) }}
+{% if b.pct >= 100 %}<span class="over">{{ t('over_budget') }}</span>{% elif b.pct >= 80 %}<span class="warn">{{ t('almost_limit') }}</span>{% endif %}</div>
+<div class="bar"><div style="width:{{ [b.pct, 100] | min }}%;{% if b.pct >= 100 %}background:var(--exp){% elif b.pct >= 80 %}background:var(--warn){% endif %}"></div></div>
+{% else %}<p>{{ t('no_budgets') }}</p>{% endfor %}
+<form method="post" action="{{ url_for('save_budget') }}" class="grid">
+<input type="hidden" name="month" value="{{ month }}">
+<label>{{ t('category') }} <select name="category">{% for c in categories %}<option value="{{ c }}">{{ cat_label(c) }}</option>{% endfor %}</select></label>
+<label>{{ t('currency') }} <select name="currency">{% for c in currencies %}<option>{{ c }}</option>{% endfor %}</select></label>
+<label>{{ t('monthly_limit') }} <input type="number" name="limit_amount" min="1" step="any" required></label>
+<button>{{ t('save_budget') }}</button></form></div>
+
 <div class="card"><h3>{{ t('transactions') }}</h3>
-<table><tr><th>{{ t('date') }}</th><th>{{ t('category') }}</th><th>{{ t('note') }}</th><th class="r">{{ t('amount') }}</th><th>{{ t('added') }} ({{ current_tz() }})</th><th></th></tr>
+<div class="table-wrap" style="overflow-x:auto"><table>
+<tr><th>{{ t('date') }}</th><th>{{ t('category') }}</th><th>{{ t('note') }}</th><th class="r">{{ t('amount') }}</th><th>{{ t('added') }}</th><th></th></tr>
 {% for tx in txs %}
-<tr><td>{{ tx.date }}</td><td>{{ t('cat_' ~ tx.category) }}</td><td>{{ tx.note }}</td>
+<tr><td>{{ tx.date }}</td><td>{{ cat_label(tx.category) }}</td><td>{{ tx.note }}</td>
 <td class="r {{ 'inc' if tx.type == 'income' else 'exp' }}">{{ '+' if tx.type == 'income' else '−' }}{{ tx.amount | money(tx.currency) }}</td>
-<td>{{ tx.created_at | localtime() }}</td>
+<td>{{ tx.created_at | localtime }}</td>
 <td><form method="post" action="{{ url_for('delete_tx', tx_id=tx.id) }}"><button>{{ t('delete') }}</button></form></td></tr>
 {% else %}<tr><td colspan="6">{{ t('no_transactions') }}</td></tr>{% endfor %}
-</table></div>
+</table></div></div>
 
-<div class="card"><h3>{{ t('transfers_title') }}</h3>
+<div class="card" id="transfer"><h3>{{ t('transfers_title') }}</h3>
 <table><tr><th>{{ t('date') }}</th><th class="r">{{ t('sent') }}</th><th class="r">{{ t('rate') }}</th><th class="r">{{ t('krw_received') }}</th><th>{{ t('note') }}</th></tr>
 {% for tr in transfers %}
 <tr><td>{{ tr.date }}</td><td class="r">{{ tr.mnt_amount | money('MNT') }}</td><td class="r">{{ tr.rate }}</td>
@@ -247,6 +354,10 @@ SETTINGS = """{% extends "base.html" %}{% block content %}
 <p>{{ t('current_time') }}: {{ now }}</p>
 <form method="post" class="grid">
 <label>{{ t('time_zone') }} <select name="tz">{% for z in timezones %}<option value="{{ z }}" {{ 'selected' if z == current_tz() }}>{{ z }}</option>{% endfor %}</select></label>
+<button>{{ t('save') }}</button></form></div>
+<div class="card"><h3>{{ t('theme') }}</h3>
+<form method="post" action="{{ url_for('set_theme') }}" class="grid">
+<label>{{ t('theme') }} <select name="theme"><option value="light" {{ 'selected' if theme() == 'light' }}>{{ t('light') }}</option><option value="dark" {{ 'selected' if theme() == 'dark' }}>{{ t('dark') }}</option></select></label>
 <button>{{ t('save') }}</button></form></div>
 {% endblock %}"""
 
@@ -272,7 +383,8 @@ app.jinja_env.globals["current_tz"] = lambda: current_tz()
 
 @app.template_filter("money")
 def money(value, currency):
-    return f"{value:,.0f} {currency}"
+    d = 0 if currency in ZERO_DECIMAL else 2
+    return f"{value:,.{d}f} {currency}"
 
 
 @app.template_filter("localtime")
@@ -303,6 +415,60 @@ def pie_svg(items):
         paths.append(f'<path d="M90,90 L{x1:.2f},{y1:.2f} A90,90 0 {large} 1 {x2:.2f},{y2:.2f} Z" '
                      f'fill="{PALETTE[i % len(PALETTE)]}"><title>{label}: {v:,.0f}</title></path>')
     return f'<svg viewBox="0 0 180 180" width="180" height="180">{"".join(paths)}</svg>'
+
+
+def chart_svg(items, kind="pie"):
+    total = sum(v for _, v in items)
+    if total <= 0:
+        return ""
+    if kind == "bar":
+        row, width, label_w = 30, 360, 130
+        biggest = max(v for _, v in items)
+        height = row * len(items) + 8
+        parts = []
+        for i, (label, v) in enumerate(items):
+            y = 4 + i * row
+            w = max(2.0, (width - label_w - 70) * v / biggest)
+            parts.append(
+                f'<text x="0" y="{y + 18}" font-size="13" fill="currentColor">{escape(label)}</text>'
+                f'<rect x="{label_w}" y="{y + 4}" width="{w:.1f}" height="18" rx="4" fill="{PALETTE[i % len(PALETTE)]}"/>'
+                f'<text x="{label_w + w + 6:.1f}" y="{y + 18}" font-size="12" fill="currentColor">{v:,.0f}</text>')
+        return f'<svg viewBox="0 0 {width} {height}" width="100%" style="max-width:{width}px">{"".join(parts)}</svg>'
+    size = 180
+    c = size / 2
+    parts = []
+    if len(items) == 1:
+        parts.append(f'<circle cx="{c}" cy="{c}" r="{c}" fill="{PALETTE[0]}"/>')
+    else:
+        angle = -math.pi / 2
+        for i, (label, v) in enumerate(items):
+            sweep = v / total * 2 * math.pi
+            x1, y1 = c + c * math.cos(angle), c + c * math.sin(angle)
+            angle += sweep
+            x2, y2 = c + c * math.cos(angle), c + c * math.sin(angle)
+            large = 1 if sweep > math.pi else 0
+            parts.append(f'<path d="M{c},{c} L{x1:.2f},{y1:.2f} A{c},{c} 0 {large} 1 {x2:.2f},{y2:.2f} Z" '
+                         f'fill="{PALETTE[i % len(PALETTE)]}"><title>{escape(label)}: {v:,.0f}</title></path>')
+    if kind == "donut":
+        parts.append(f'<circle cx="{c}" cy="{c}" r="{c * 0.55}" class="hole"/>')
+    return f'<svg viewBox="0 0 {size} {size}" width="{size}" height="{size}">{"".join(parts)}</svg>'
+
+
+def daily_svg(days):
+    peak = max((v for _, v in days), default=0)
+    if peak <= 0:
+        return ""
+    w, h, pad = 560, 170, 22
+    n = len(days)
+    bw = (w - 10) / n
+    parts = []
+    for i, (label, v) in enumerate(days):
+        bh = (h - pad - 8) * v / peak
+        x = 5 + i * bw
+        parts.append(f'<rect x="{x + bw * 0.15:.1f}" y="{h - pad - bh:.1f}" width="{bw * 0.7:.1f}" height="{bh:.1f}" rx="2" style="fill:var(--accent)"><title>{label}: {v:,.0f}</title></rect>')
+        if i % 5 == 0 or i == n - 1:
+            parts.append(f'<text x="{x + bw / 2:.1f}" y="{h - 6}" font-size="10" text-anchor="middle" style="fill:var(--muted)">{label[-2:]}</text>')
+    return f'<svg viewBox="0 0 {w} {h}" width="100%">{"".join(parts)}</svg>'
 
 
 TIPS = [
@@ -361,6 +527,11 @@ CREATE TABLE IF NOT EXISTS transfers (
   user_id INTEGER NOT NULL REFERENCES users(id),
   date TEXT NOT NULL, mnt_amount REAL NOT NULL, rate REAL NOT NULL,
   krw_amount REAL NOT NULL, note TEXT DEFAULT '', created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS custom_categories (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  name TEXT NOT NULL,
+  UNIQUE(user_id, name));
 """
 with app.app_context():
     get_db().executescript(SCHEMA)
@@ -465,23 +636,35 @@ def dashboard():
     db = get_db()
     month = request.args.get("month") or local_now(user).strftime("%Y-%m")
     start, end = month_bounds(month)
+    cur = request.args.get("cur", "KRW")
+    if cur not in CURRENCIES:
+        cur = "KRW"
+    chart = request.args.get("chart", "pie")
+    if chart not in ("pie", "donut", "bar"):
+        chart = "pie"
 
     txs = db.execute("""SELECT * FROM transactions WHERE user_id=? AND date>=? AND date<?
                         ORDER BY date DESC, id DESC""", (user["id"], start, end)).fetchall()
     totals = {c: {"inc": 0.0, "exp": 0.0} for c in CURRENCIES}
-    by_cat = {}
+    by_cat, by_day = {}, {}
     for tx in txs:
         totals[tx["currency"]]["inc" if tx["type"] == "income" else "exp"] += tx["amount"]
-        if tx["type"] == "expense":
-            key = (tx["category"], tx["currency"])
-            by_cat[key] = by_cat.get(key, 0) + tx["amount"]
+        if tx["type"] == "expense" and tx["currency"] == cur:
+            by_cat[tx["category"]] = by_cat.get(tx["category"], 0) + tx["amount"]
+            by_day[tx["date"]] = by_day.get(tx["date"], 0) + tx["amount"]
 
-    cat_rows = []
-    for cur in CURRENCIES:
-        items = sorted(((c, v) for (c, cc), v in by_cat.items() if cc == cur), key=lambda x: -x[1])
-        top = items[0][1] if items else 1
-        for c, v in items:
-            cat_rows.append({"category": c, "currency": cur, "total": v, "pct": round(v / top * 100)})
+    pie_items = sorted(by_cat.items(), key=lambda x: -x[1])
+    pie_total = sum(v for _, v in pie_items)
+    pie = chart_svg([(cat_label(c), v) for c, v in pie_items], chart)
+    legend = [{"label": cat_label(c), "value": v, "pct": round(v / pie_total * 100),
+               "color": PALETTE[i % len(PALETTE)]} for i, (c, v) in enumerate(pie_items)]
+
+    days = []
+    d, e_date = dt.date.fromisoformat(start), dt.date.fromisoformat(end)
+    while d < e_date:
+        days.append((d.isoformat(), by_day.get(d.isoformat(), 0)))
+        d += dt.timedelta(days=1)
+    daily = daily_svg(days)
 
     budgets = []
     for b in db.execute("SELECT * FROM budgets WHERE user_id=? AND month=? ORDER BY category",
@@ -492,42 +675,40 @@ def dashboard():
                            (user["id"], b["category"], b["currency"], start, end)).fetchone()[0]
         pct = spent / b["limit_amount"] * 100 if b["limit_amount"] else 0
         budgets.append({**dict(b), "spent": spent, "pct": round(pct)})
+    over_count = sum(1 for b in budgets if b["pct"] >= 100)
 
     transfers = db.execute("""SELECT * FROM transfers WHERE user_id=? AND date>=? AND date<?
                               ORDER BY date DESC, id DESC""", (user["id"], start, end)).fetchall()
 
-    cur = request.args.get("cur", "KRW")
-    if cur not in CURRENCIES:
-        cur = "KRW"
-    pie_items = [(r["category"], r["total"]) for r in cat_rows if r["currency"] == cur]
-    pie_total = sum(v for _, v in pie_items)
-    pie = pie_svg(pie_items)
-    legend = [{"label": t("cat_" + c), "value": v, "pct": round(v / pie_total * 100),
-               "color": PALETTE[i % len(PALETTE)]} for i, (c, v) in enumerate(pie_items)]
-
     return render_template_string(DASHBOARD, title=t("dashboard"), user=user, month=month,
-                                  currencies=CURRENCIES, categories=CATEGORIES, totals=totals,
-                                  by_cat=cat_rows, budgets=budgets, txs=txs, transfers=transfers,
-                                  cur=cur, pie=pie, legend=legend)
+                                  currencies=CURRENCIES, categories=all_categories(), totals=totals,
+                                  budgets=budgets, txs=txs, transfers=transfers, cur=cur, chart=chart,
+                                  pie=pie, legend=legend, daily=daily, over_count=over_count)
 
 
 @app.post("/transactions")
 @login_required
 def add_tx():
     f = request.form
+    db = get_db()
     try:
         date = dt.date.fromisoformat(f["date"]).isoformat()
         amount = float(f["amount"])
+        category = f["category"].strip()
+        custom = f.get("custom_category", "").strip()[:40]
+        if category == "Other" and custom:
+            category = custom
+            db.execute("INSERT OR IGNORE INTO custom_categories (user_id, name) VALUES (?,?)",
+                       (session["uid"], custom))
         if amount <= 0 or f["type"] not in ("income", "expense") \
-           or f["currency"] not in CURRENCIES or f["category"] not in CATEGORIES:
+           or f["currency"] not in CURRENCIES or category not in all_categories():
             raise ValueError
     except (KeyError, ValueError):
         flash(t("err_tx"))
         return redirect(url_for("dashboard"))
-    db = get_db()
     db.execute("""INSERT INTO transactions (user_id, date, type, currency, amount, category, note, created_at)
                   VALUES (?,?,?,?,?,?,?,?)""",
-               (session["uid"], date, f["type"], f["currency"], amount, f["category"],
+               (session["uid"], date, f["type"], f["currency"], amount, category,
                 f.get("note", "").strip()[:120], utc_now_iso()))
     db.commit()
     return redirect(url_for("dashboard", month=date[:7]))
@@ -550,7 +731,7 @@ def save_budget():
         month = f["month"]
         month_bounds(month)
         limit = float(f["limit_amount"])
-        if limit <= 0 or f["category"] not in CATEGORIES or f["currency"] not in CURRENCIES:
+        if limit <= 0 or f["category"] not in all_categories() or f["currency"] not in CURRENCIES:
             raise ValueError
     except (KeyError, ValueError):
         flash(t("err_budget"))
@@ -614,6 +795,42 @@ def set_tz():
             db.execute("UPDATE users SET tz=? WHERE id=?", (tz, session["uid"]))
             db.commit()
     return redirect(request.referrer or url_for("login"))
+
+
+def cat_label(c):
+    key = "cat_" + c
+    return t(key) if key in TR["en"] else c
+
+
+def all_categories():
+    if "uid" not in session:
+        return CATEGORIES
+    rows = get_db().execute("SELECT name FROM custom_categories WHERE user_id=? ORDER BY name",
+                            (session["uid"],)).fetchall()
+    return CATEGORIES + [r["name"] for r in rows if r["name"] not in CATEGORIES]
+
+
+def current_theme():
+    return session.get("theme", "dark")
+
+
+@app.post("/theme")
+def set_theme():
+    value = request.form.get("theme", "light")
+    session["theme"] = value if value in ("light", "dark") else "light"
+    return redirect(url_for("settings"))
+
+
+app.jinja_env.globals["cat_label"] = cat_label
+def me_email():
+    u = current_user()
+    return u["email"] if u else ""
+
+
+app.jinja_env.globals["theme"] = current_theme
+app.jinja_env.globals["me_email"] = me_email
+app.jinja_env.globals["me_initial"] = lambda: (me_email()[:1] or "?").upper()
+app.jinja_env.globals["tip_quote"] = lambda: (random.choice(TIPS), random.choice(QUOTES))
 
 
 @app.get("/tips")
