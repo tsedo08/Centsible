@@ -2,6 +2,9 @@ import math
 from urllib.parse import quote
 from html import escape
 import random
+import json
+import time
+import urllib.request
 import os
 import sqlite3
 import datetime as dt
@@ -18,6 +21,22 @@ CURRENCIES = ["KRW", "MNT", "USD", "EUR", "JPY", "CNY", "GBP", "AUD", "CAD", "CH
               "UAH", "TRY", "AED", "SAR", "QAR", "KWD", "ILS", "EGP", "ZAR", "NGN", "KES", "MXN", "BRL",
               "ARS", "CLP", "COP", "PEN", "SEK", "NOK", "DKK", "PLN", "CZK", "HUF"]
 ZERO_DECIMAL = {"KRW", "MNT", "JPY", "VND", "IDR", "CLP"}
+COUNTRY = {
+    "KRW": "South Korea", "MNT": "Mongolia", "USD": "United States", "EUR": "Eurozone",
+    "JPY": "Japan", "CNY": "China", "GBP": "United Kingdom", "AUD": "Australia", "CAD": "Canada",
+    "CHF": "Switzerland", "HKD": "Hong Kong", "SGD": "Singapore", "NZD": "New Zealand", "INR": "India",
+    "PKR": "Pakistan", "BDT": "Bangladesh", "LKR": "Sri Lanka", "NPR": "Nepal", "THB": "Thailand",
+    "VND": "Vietnam", "IDR": "Indonesia", "MYR": "Malaysia", "PHP": "Philippines", "TWD": "Taiwan",
+    "KZT": "Kazakhstan", "RUB": "Russia", "UAH": "Ukraine", "TRY": "Turkey", "AED": "United Arab Emirates",
+    "SAR": "Saudi Arabia", "QAR": "Qatar", "KWD": "Kuwait", "ILS": "Israel", "EGP": "Egypt",
+    "ZAR": "South Africa", "NGN": "Nigeria", "KES": "Kenya", "MXN": "Mexico", "BRL": "Brazil",
+    "ARS": "Argentina", "CLP": "Chile", "COP": "Colombia", "PEN": "Peru", "SEK": "Sweden",
+    "NOK": "Norway", "DKK": "Denmark", "PLN": "Poland", "CZK": "Czech Republic", "HUF": "Hungary",
+}
+
+
+def cur_label(code):
+    return f"{COUNTRY.get(code, code)} ({code})"
 CATEGORIES = ["Food", "Transport", "Housing", "Tuition/School", "Phone/Internet",
               "Shopping", "Health", "Entertainment", "Transfer", "Salary/Allowance", "Other"]
 TIMEZONES = sorted(z for z in available_timezones() if "/" in z)
@@ -46,6 +65,16 @@ STRINGS = {
     "daily_spending": ("Daily spending", "Өдрийн зарлага", "일별 지출", "每日支出", "Gasto diario", "Dépenses quotidiennes"),
     "new_expense": ("+ New expense", "+ Шинэ зарлага", "+ 지출 추가", "+ 新增支出", "+ Nuevo gasto", "+ Nouvelle dépense"),
     "set_budget": ("+ Set budget", "+ Төсөв тогтоох", "+ 예산 설정", "+ 设置预算", "+ Nuevo presupuesto", "+ Définir un budget"),
+    "popup_setting": ("Tip & quote popup at startup", "Эхлэх үеийн зөвлөгөөний цонх", "시작 시 팁 팝업", "启动时显示提示弹窗", "Ventana de consejos al inicio", "Fenêtre de conseils au démarrage"),
+    "on": ("On", "Асаалттай", "켜기", "开启", "Activado", "Activé"),
+    "off": ("Off", "Унтраалттай", "끄기", "关闭", "Desactivado", "Désactivé"),
+    "popup_saved": ("Popup setting saved.", "Цонхны тохиргоо хадгалагдлаа.", "팝업 설정이 저장되었습니다.", "弹窗设置已保存。", "Configuración de ventana guardada.", "Paramètre de fenêtre enregistré."),
+    "live_rates": ("Live exchange rates", "Валютын ханш", "실시간 환율", "实时汇率", "Tipos de cambio en vivo", "Taux de change en direct"),
+    "rates_base": ("Base currency", "Суурь валют", "기준 통화", "基准货币", "Moneda base", "Devise de base"),
+    "rates_updated": ("Updated", "Шинэчлэгдсэн", "업데이트", "更新时间", "Actualizado", "Mis à jour"),
+    "rates_unavailable": ("Rates are unavailable right now. Try again later.", "Ханш одоогоор боломжгүй байна. Дараа дахин оролдоно уу.", "지금은 환율을 불러올 수 없습니다. 나중에 다시 시도하세요.", "暂时无法获取汇率，请稍后再试。", "Los tipos no están disponibles ahora. Inténtalo más tarde.", "Les taux sont indisponibles pour le moment. Réessayez plus tard."),
+    "exchange_rate": ("Rate", "Ханш", "환율", "汇率", "Tipo de cambio", "Taux"),
+    "rates_refreshed": ("Exchange rates were updated", "Валютын ханш шинэчлэгдлээ", "환율이 업데이트되었습니다", "汇率已更新", "Los tipos de cambio se han actualizado", "Les taux de change ont été mis à jour"),
     "dashboard": ("Dashboard", "Хяналтын самбар", "대시보드", "仪表板", "Panel", "Tableau de bord"),
     "settings": ("Settings", "Тохиргоо", "설정", "设置", "Configuración", "Paramètres"),
     "logout": ("Log out", "Гарах", "로그아웃", "退出", "Cerrar sesión", "Se déconnecter"),
@@ -196,7 +225,6 @@ td.r,th.r{text-align:right;white-space:nowrap}
   <div class="me"><div class="avatar">{{ me_initial() }}</div><div class="who">{{ me_email() }}</div></div>
   <nav>
     <a href="{{ url_for('dashboard') }}" class="{{ 'on' if request.endpoint == 'dashboard' }}">{{ t('dashboard') }}</a>
-    <a href="{{ url_for('tips') }}" class="{{ 'on' if request.endpoint == 'tips' }}">{{ t('tips') }}</a>
     <a href="{{ url_for('settings') }}" class="{{ 'on' if request.endpoint == 'settings' }}">{{ t('settings') }}</a>
     <a href="{{ url_for('logout') }}">{{ t('logout') }}</a>
   </nav>
@@ -208,7 +236,7 @@ td.r,th.r{text-align:right;white-space:nowrap}
 <div class="guest">
   <a class="brand" href="{{ url_for('login') }}">{{ LOGO | safe }}{{ t('app') }}</a>
   <div class="topbar" style="margin:0">{{ controls() }}</div>
-  <div class="langs"><a href="{{ url_for('tips') }}">{{ t('tips') }}</a>{% for code, name in LANGS.items() %}<a href="{{ url_for('set_lang', code=code) }}">{{ name }}</a>{% endfor %}</div>
+  <div class="langs">{% for code, name in LANGS.items() %}<a href="{{ url_for('set_lang', code=code) }}">{{ name }}</a>{% endfor %}</div>
 </div>
 <div class="guest-wrap">
 {% endif %}
@@ -219,7 +247,8 @@ td.r,th.r{text-align:right;white-space:nowrap}
 {% else %}
 </div>
 {% endif %}
-{% set tip, quote = tip_quote() %}
+{% set pop = popup_content() %}
+{% if pop %}{% set tip, quote = pop %}
 <div id="tipModal" style="position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:50;padding:16px">
 <div class="card" style="max-width:440px;width:100%;position:relative;margin:0">
 <button type="button" onclick="document.getElementById('tipModal').remove()" aria-label="Close" style="position:absolute;top:8px;right:8px;background:none;color:var(--text);font-size:1.3rem;padding:0 6px">&times;</button>
@@ -228,6 +257,7 @@ td.r,th.r{text-align:right;white-space:nowrap}
 <hr style="border:0;border-top:1px solid var(--line)">
 <blockquote style="margin:12px 0 0;padding-left:12px;border-left:3px solid var(--accent)"><em>&ldquo;{{ quote[0] }}&rdquo;</em><div style="color:var(--muted);font-size:.85rem">&mdash; {{ quote[1] }}</div></blockquote>
 </div></div>
+{% endif %}
 <script>
 (function () {
   var el = document.getElementById('clock'), sel = document.getElementById('tzsel');
@@ -263,7 +293,6 @@ DASHBOARD = """{% extends "base.html" %}{% block content %}
 <a class="qbtn" href="#add-tx">{{ t('new_expense') }}</a>
 <a class="qbtn" href="#budget">{{ t('set_budget') }}</a>
 <a class="qbtn" href="#transfer">{{ t('log_transfer') }}</a>
-<a class="qbtn" href="{{ url_for('tips') }}">{{ t('tips') }}</a>
 </div></div>
 
 <div class="grid2">
@@ -286,9 +315,21 @@ DASHBOARD = """{% extends "base.html" %}{% block content %}
 </table></div>
 </div>
 
+<div class="card"><h3>{{ t('live_rates') }}</h3>
+<form method="get" class="grid" style="margin-bottom:12px"><input type="hidden" name="month" value="{{ month }}">
+<label>{{ t('rates_base') }} <select name="rbase" onchange="this.form.submit()">{% for c in currencies %}<option value="{{ c }}" {{ 'selected' if c == rbase }}>{{ cur_label(c) }}</option>{% endfor %}</select></label>
+<noscript><button>{{ t('show') }}</button></noscript></form>
+{% if rate_rows %}
+<p style="color:var(--muted);font-size:.85rem">{{ t('rates_updated') }}: {{ rates_at }}</p>
+<table><tr><th>{{ t('currency') }}</th><th class="r">{{ t('exchange_rate') }} (1 {{ rbase }})</th></tr>
+{% for label, val in rate_rows %}<tr><td>{{ label }}</td><td class="r">{{ "{:,.4f}".format(val) }}</td></tr>{% endfor %}
+</table>
+{% else %}<p>{{ t('rates_unavailable') }}</p>{% endif %}
+</div>
+
 <div class="card"><h3>{{ t('monthly_report') }}</h3>
 <form method="get" class="grid" style="margin-bottom:12px"><input type="hidden" name="month" value="{{ month }}">
-<label>{{ t('currency') }} <select name="cur" onchange="this.form.submit()">{% for c in currencies %}<option {{ 'selected' if c == cur }}>{{ c }}</option>{% endfor %}</select></label>
+<label>{{ t('currency') }} <select name="cur" onchange="this.form.submit()">{% for c in currencies %}<option value="{{ c }}" {{ 'selected' if c == cur }}>{{ cur_label(c) }}</option>{% endfor %}</select></label>
 <label>{{ t('chart_type') }} <select name="chart" onchange="this.form.submit()"><option value="pie" {{ 'selected' if chart == 'pie' }}>{{ t('chart_pie') }}</option><option value="donut" {{ 'selected' if chart == 'donut' }}>{{ t('chart_donut') }}</option><option value="bar" {{ 'selected' if chart == 'bar' }}>{{ t('chart_bar') }}</option></select></label>
 <noscript><button>{{ t('show') }}</button></noscript></form>
 <div class="grid2">
@@ -303,7 +344,7 @@ DASHBOARD = """{% extends "base.html" %}{% block content %}
 <form method="post" action="{{ url_for('add_tx') }}" class="grid">
 <label>{{ t('date') }} <input type="date" name="date" required></label>
 <label>{{ t('type') }} <select name="type"><option value="expense">{{ t('expense') }}</option><option value="income">{{ t('income') }}</option></select></label>
-<label>{{ t('currency') }} <select name="currency">{% for c in currencies %}<option>{{ c }}</option>{% endfor %}</select></label>
+<label>{{ t('currency') }} <select name="currency">{% for c in currencies %}<option value="{{ c }}">{{ cur_label(c) }}</option>{% endfor %}</select></label>
 <label>{{ t('category') }} <select name="category">{% for c in categories %}<option value="{{ c }}">{{ cat_label(c) }}</option>{% endfor %}</select></label>
 <label>{{ t('custom_category') }} <input type="text" name="custom_category" maxlength="40"></label>
 <label>{{ t('amount') }} <input type="number" name="amount" min="0.01" step="any" required></label>
@@ -319,7 +360,7 @@ DASHBOARD = """{% extends "base.html" %}{% block content %}
 <form method="post" action="{{ url_for('save_budget') }}" class="grid">
 <input type="hidden" name="month" value="{{ month }}">
 <label>{{ t('category') }} <select name="category">{% for c in categories %}<option value="{{ c }}">{{ cat_label(c) }}</option>{% endfor %}</select></label>
-<label>{{ t('currency') }} <select name="currency">{% for c in currencies %}<option>{{ c }}</option>{% endfor %}</select></label>
+<label>{{ t('currency') }} <select name="currency">{% for c in currencies %}<option value="{{ c }}">{{ cur_label(c) }}</option>{% endfor %}</select></label>
 <label>{{ t('monthly_limit') }} <input type="number" name="limit_amount" min="1" step="any" required></label>
 <button>{{ t('save_budget') }}</button></form></div>
 
@@ -359,20 +400,14 @@ SETTINGS = """{% extends "base.html" %}{% block content %}
 <form method="post" action="{{ url_for('set_theme') }}" class="grid">
 <label>{{ t('theme') }} <select name="theme"><option value="light" {{ 'selected' if theme() == 'light' }}>{{ t('light') }}</option><option value="dark" {{ 'selected' if theme() == 'dark' }}>{{ t('dark') }}</option></select></label>
 <button>{{ t('save') }}</button></form></div>
-{% endblock %}"""
-
-TIPS_PAGE = """{% extends "base.html" %}{% block content %}
-<div class="card"><h2>{{ t('tips') }}</h2>
-<ol>{% for name, text in tips %}<li style="margin-bottom:10px"><strong>{{ name }}</strong>: {{ text }}</li>{% endfor %}</ol>
-<p style="color:#6b7280;font-size:.85rem">General guidance only, not personalized financial advice.</p></div>
-<div class="card"><h3>Quotes</h3>
-{% for q, who in quotes %}<blockquote style="margin:0 0 12px;padding-left:12px;border-left:3px solid #2f6fed"><em>&ldquo;{{ q }}&rdquo;</em><div style="color:#6b7280;font-size:.85rem">&mdash; {{ who }}</div></blockquote>{% endfor %}
-</div>
+<div class="card"><h3>{{ t('popup_setting') }}</h3>
+<form method="post" action="{{ url_for('set_popup') }}" class="grid">
+<label>{{ t('popup_setting') }} <select name="popup"><option value="on" {{ 'selected' if popup_on() }}>{{ t('on') }}</option><option value="off" {{ 'selected' if not popup_on() }}>{{ t('off') }}</option></select></label>
+<button>{{ t('save') }}</button></form></div>
 {% endblock %}"""
 
 app.jinja_loader = DictLoader({"base.html": BASE, "auth.html": AUTH,
-                               "dashboard.html": DASHBOARD, "settings.html": SETTINGS,
-                               "tips.html": TIPS_PAGE})
+                               "dashboard.html": DASHBOARD, "settings.html": SETTINGS})
 app.jinja_env.globals["t"] = t
 app.jinja_env.globals["LANGS"] = LANGS
 app.jinja_env.globals["LOGO"] = LOGO
@@ -535,6 +570,11 @@ CREATE TABLE IF NOT EXISTS custom_categories (
 """
 with app.app_context():
     get_db().executescript(SCHEMA)
+    try:
+        get_db().execute("ALTER TABLE users ADD COLUMN popup INTEGER NOT NULL DEFAULT 1")
+        get_db().commit()
+    except sqlite3.OperationalError:
+        pass
 
 
 # ---------- helpers ----------
@@ -680,10 +720,25 @@ def dashboard():
     transfers = db.execute("""SELECT * FROM transfers WHERE user_id=? AND date>=? AND date<?
                               ORDER BY date DESC, id DESC""", (user["id"], start, end)).fetchall()
 
+    rbase = request.args.get("rbase", "USD")
+    if rbase not in CURRENCIES:
+        rbase = "USD"
+    rates, fetched_at = live_rates(rbase) or (None, None)
+    rate_rows = [(cur_label(c), rates[c]) for c in CURRENCIES if rates and c != rbase and c in rates]
+    rates_at = (dt.datetime.fromtimestamp(fetched_at, ZoneInfo(current_tz())).strftime("%Y-%m-%d %H:%M")
+                if fetched_at else "")
+    if fetched_at:
+        # Tell this visitor once when the rates behind this base have been refreshed.
+        seen = dict(session.get("rates_seen", {}))
+        if fetched_at > seen.get(rbase, 0):
+            seen[rbase] = fetched_at
+            session["rates_seen"] = seen
+            flash(f"{t('rates_refreshed')}: {rates_at}")
+
     return render_template_string(DASHBOARD, title=t("dashboard"), user=user, month=month,
                                   currencies=CURRENCIES, categories=all_categories(), totals=totals,
                                   budgets=budgets, txs=txs, transfers=transfers, cur=cur, chart=chart,
-                                  pie=pie, legend=legend, daily=daily, over_count=over_count)
+                                  pie=pie, legend=legend, daily=daily, over_count=over_count, rbase=rbase, rate_rows=rate_rows, rates_at=rates_at)
 
 
 @app.post("/transactions")
@@ -830,12 +885,60 @@ def me_email():
 app.jinja_env.globals["theme"] = current_theme
 app.jinja_env.globals["me_email"] = me_email
 app.jinja_env.globals["me_initial"] = lambda: (me_email()[:1] or "?").upper()
-app.jinja_env.globals["tip_quote"] = lambda: (random.choice(TIPS), random.choice(QUOTES))
 
 
-@app.get("/tips")
-def tips():
-    return render_template_string(TIPS_PAGE, title=t("tips"), tips=TIPS, quotes=QUOTES)
+def popup_enabled():
+    if "uid" in session:
+        u = current_user()
+        if u is not None:
+            return bool(u["popup"])
+    return session.get("popup", True)
+
+
+def popup_content():
+    # Shown once per browser session, on the first page the visitor opens.
+    if session.get("popup_seen"):
+        return None
+    session["popup_seen"] = True
+    if not popup_enabled():
+        return None
+    return (random.choice(TIPS), random.choice(QUOTES))
+
+
+_rate_cache = {}
+
+
+def live_rates(base):
+    now = time.time()
+    hit = _rate_cache.get(base)
+    if hit and now - hit[1] < 3600:
+        return hit
+    try:
+        with urllib.request.urlopen(f"https://open.er-api.com/v6/latest/{base}", timeout=8) as r:
+            data = json.load(r)
+        if data.get("result") == "success":
+            hit = (data["rates"], now)
+            _rate_cache[base] = hit
+    except Exception:
+        pass
+    return hit
+
+
+@app.post("/popup")
+def set_popup():
+    on = request.form.get("popup") == "on"
+    session["popup"] = on
+    if "uid" in session:
+        db = get_db()
+        db.execute("UPDATE users SET popup=? WHERE id=?", (1 if on else 0, session["uid"]))
+        db.commit()
+    flash(t("popup_saved"))
+    return redirect(url_for("settings"))
+
+
+app.jinja_env.globals["popup_content"] = popup_content
+app.jinja_env.globals["popup_on"] = popup_enabled
+app.jinja_env.globals["cur_label"] = cur_label
 
 
 if __name__ == "__main__":
