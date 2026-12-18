@@ -75,6 +75,9 @@ STRINGS = {
     "rates_unavailable": ("Rates are unavailable right now. Try again later.", "Ханш одоогоор боломжгүй байна. Дараа дахин оролдоно уу.", "지금은 환율을 불러올 수 없습니다. 나중에 다시 시도하세요.", "暂时无法获取汇率，请稍后再试。", "Los tipos no están disponibles ahora. Inténtalo más tarde.", "Les taux sont indisponibles pour le moment. Réessayez plus tard."),
     "exchange_rate": ("Rate", "Ханш", "환율", "汇率", "Tipo de cambio", "Taux"),
     "rates_refreshed": ("Exchange rates were updated", "Валютын ханш шинэчлэгдлээ", "환율이 업데이트되었습니다", "汇率已更新", "Los tipos de cambio se han actualizado", "Les taux de change ont été mis à jour"),
+    "from_currency": ("From", "Аль валютаас", "보내는 통화", "从", "De", "De"),
+    "to_currency": ("To", "Аль валют руу", "받는 통화", "到", "A", "Vers"),
+    "convert": ("Convert", "Хөрвүүлэх", "변환", "换算", "Convertir", "Convertir"),
     "dashboard": ("Dashboard", "Хяналтын самбар", "대시보드", "仪表板", "Panel", "Tableau de bord"),
     "settings": ("Settings", "Тохиргоо", "설정", "设置", "Configuración", "Paramètres"),
     "logout": ("Log out", "Гарах", "로그아웃", "退出", "Cerrar sesión", "Se déconnecter"),
@@ -316,14 +319,15 @@ DASHBOARD = """{% extends "base.html" %}{% block content %}
 </div>
 
 <div class="card"><h3>{{ t('live_rates') }}</h3>
-<form method="get" class="grid" style="margin-bottom:12px"><input type="hidden" name="month" value="{{ month }}">
-<label>{{ t('rates_base') }} <select name="rbase" onchange="this.form.submit()">{% for c in currencies %}<option value="{{ c }}" {{ 'selected' if c == rbase }}>{{ cur_label(c) }}</option>{% endfor %}</select></label>
-<noscript><button>{{ t('show') }}</button></noscript></form>
-{% if rate_rows %}
+<form method="get" class="grid"><input type="hidden" name="month" value="{{ month }}">
+<label>{{ t('amount') }} <input type="number" name="amount" min="0" step="any" value="{{ fx_amount }}"></label>
+<label>{{ t('from_currency') }} <select name="from">{% for c in currencies %}<option value="{{ c }}" {{ 'selected' if c == fx_from }}>{{ cur_label(c) }}</option>{% endfor %}</select></label>
+<label>{{ t('to_currency') }} <select name="to">{% for c in currencies %}<option value="{{ c }}" {{ 'selected' if c == fx_to }}>{{ cur_label(c) }}</option>{% endfor %}</select></label>
+<button>{{ t('convert') }}</button></form>
+{% if fx_pair %}
+<p style="font-size:1.2rem;margin:14px 0 4px"><strong>{{ "{:,.2f}".format(fx_amount) }} {{ fx_from }} = {{ "{:,.2f}".format(fx_result) }} {{ fx_to }}</strong></p>
+<p style="color:var(--muted);font-size:.9rem">1 {{ fx_from }} = {{ "{:,.4f}".format(fx_pair) }} {{ fx_to }}</p>
 <p style="color:var(--muted);font-size:.85rem">{{ t('rates_updated') }}: {{ rates_at }}</p>
-<table><tr><th>{{ t('currency') }}</th><th class="r">{{ t('exchange_rate') }} (1 {{ rbase }})</th></tr>
-{% for label, val in rate_rows %}<tr><td>{{ label }}</td><td class="r">{{ "{:,.4f}".format(val) }}</td></tr>{% endfor %}
-</table>
 {% else %}<p>{{ t('rates_unavailable') }}</p>{% endif %}
 </div>
 
@@ -720,25 +724,41 @@ def dashboard():
     transfers = db.execute("""SELECT * FROM transfers WHERE user_id=? AND date>=? AND date<?
                               ORDER BY date DESC, id DESC""", (user["id"], start, end)).fetchall()
 
-    rbase = request.args.get("rbase", "USD")
-    if rbase not in CURRENCIES:
-        rbase = "USD"
-    rates, fetched_at = live_rates(rbase) or (None, None)
-    rate_rows = [(cur_label(c), rates[c]) for c in CURRENCIES if rates and c != rbase and c in rates]
+    fx_from = request.args.get("from", "USD")
+    fx_to = request.args.get("to", "KRW")
+    if fx_from not in CURRENCIES:
+        fx_from = "USD"
+    if fx_to not in CURRENCIES:
+        fx_to = "KRW"
+    try:
+        fx_amount = max(float(request.args.get("amount", 1)), 0.0)
+    except ValueError:
+        fx_amount = 1.0
+
+    rates, fetched_at = live_rates("USD") or (None, None)
+
+    def usd_rate(code):
+        return 1.0 if code == "USD" else (rates or {}).get(code)
+
+    fx_pair = fx_result = None
+    if usd_rate(fx_from) and usd_rate(fx_to):
+        fx_pair = usd_rate(fx_to) / usd_rate(fx_from)
+        fx_result = fx_amount * fx_pair
     rates_at = (dt.datetime.fromtimestamp(fetched_at, ZoneInfo(current_tz())).strftime("%Y-%m-%d %H:%M")
                 if fetched_at else "")
     if fetched_at:
-        # Tell this visitor once when the rates behind this base have been refreshed.
+        # Tell this visitor once when the rates have been refreshed.
         seen = dict(session.get("rates_seen", {}))
-        if fetched_at > seen.get(rbase, 0):
-            seen[rbase] = fetched_at
+        if fetched_at > seen.get("USD", 0):
+            seen["USD"] = fetched_at
             session["rates_seen"] = seen
             flash(f"{t('rates_refreshed')}: {rates_at}")
 
     return render_template_string(DASHBOARD, title=t("dashboard"), user=user, month=month,
                                   currencies=CURRENCIES, categories=all_categories(), totals=totals,
                                   budgets=budgets, txs=txs, transfers=transfers, cur=cur, chart=chart,
-                                  pie=pie, legend=legend, daily=daily, over_count=over_count, rbase=rbase, rate_rows=rate_rows, rates_at=rates_at)
+                                  pie=pie, legend=legend, daily=daily, over_count=over_count, fx_from=fx_from, fx_to=fx_to, fx_amount=fx_amount,
+                                  fx_pair=fx_pair, fx_result=fx_result, rates_at=rates_at)
 
 
 @app.post("/transactions")
