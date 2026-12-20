@@ -1,0 +1,19 @@
+No. | Check | Result | Detail
+1 | Normal: expense and income update the KRW balance | PASS | (balance 985,000 KRW)
+2 | Normal: dashboard shows the Food expense | PASS | 
+3 | Normal: deleting an expense restores the balance | PASS | (balance 1,000,000 KRW)
+4 | Concurrency: read-then-write loses updates (for comparison) | PASS | (50 decrements from 100 should give 50; got 94)
+5 | Concurrency: single atomic UPDATE keeps every decrement | PASS | (expected 50; got 50; errors 0)
+6 | Concurrency: 20 transfers and 20 expenses at once keep the balances exact | PASS | (MNT 700 expected 700; KRW 80 expected 80; errors 0)
+7 | Concurrency: deadlock-free lock order (KRW, then MNT) is used | PASS | (code: move_money sorts the two accounts before locking)
+8 | Invalid: negative amount is rejected and nothing is saved | PASS | 
+9 | Invalid: unknown currency code is rejected | PASS | 
+10 | Invalid: SQL injection text in the login form does not log anyone in | PASS | 
+11 | Invalid: duplicate email is rejected | PASS | 
+12 | Invalid: password under 8 characters is rejected | PASS | 
+13 | Invalid: transfer larger than the balance is rejected | PASS | (balance unchanged)
+14 | Budget: spending above 100% of the limit shows 'Over budget' | PASS | 
+15 | Exchange rates: 10 USD converts to 1,502.00 JPY at the fetched rate | PASS | 
+16 | Rollback: interruption after the KRW update raises an error | PASS | 
+17 | Rollback: MNT and KRW balances return to their values | PASS | (MNT 500, KRW 0)
+18 | Rollback: no transfer row is left behind | PASS | 

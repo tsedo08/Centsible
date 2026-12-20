@@ -1,0 +1,64 @@
+EXPLAIN ANALYZE results on 300,000 transactions for 1,000 users (PostgreSQL 16)
+
+=== Query 1: monthly list (dashboard), BEFORE indexes ===
+                                                           QUERY PLAN                                                           
+--------------------------------------------------------------------------------------------------------------------------------
+ Gather Merge  (cost=6512.58..6513.75 rows=10 width=56) (actual time=28.503..29.551 rows=15 loops=1)
+   Workers Planned: 2
+   Workers Launched: 2
+   ->  Sort  (cost=5512.56..5512.57 rows=5 width=56) (actual time=20.725..20.727 rows=5 loops=3)
+         Sort Key: date DESC, id DESC
+         Sort Method: quicksort  Memory: 25kB
+         Worker 0:  Sort Method: quicksort  Memory: 25kB
+         Worker 1:  Sort Method: quicksort  Memory: 25kB
+         ->  Parallel Seq Scan on transactions  (cost=0.00..5512.50 rows=5 width=56) (actual time=4.445..20.677 rows=5 loops=3)
+               Filter: ((date >= '2026-01-01'::date) AND (date < '2026-02-01'::date) AND (user_id = 42))
+               Rows Removed by Filter: 99995
+ Planning Time: 0.324 ms
+ Execution Time: 29.626 ms
+(13 rows)
+
+=== Query 1: AFTER indexes ===
+                                                                QUERY PLAN                                                                 
+-------------------------------------------------------------------------------------------------------------------------------------------
+ Sort  (cost=54.62..54.65 rows=13 width=56) (actual time=0.101..0.102 rows=15 loops=1)
+   Sort Key: date DESC, id DESC
+   Sort Method: quicksort  Memory: 26kB
+   ->  Bitmap Heap Scan on transactions  (cost=4.59..54.38 rows=13 width=56) (actual time=0.031..0.081 rows=15 loops=1)
+         Recheck Cond: ((user_id = 42) AND (date >= '2026-01-01'::date) AND (date < '2026-02-01'::date))
+         Heap Blocks: exact=15
+         ->  Bitmap Index Scan on idx_transactions_user_date  (cost=0.00..4.58 rows=13 width=0) (actual time=0.023..0.023 rows=15 loops=1)
+               Index Cond: ((user_id = 42) AND (date >= '2026-01-01'::date) AND (date < '2026-02-01'::date))
+ Planning Time: 0.409 ms
+ Execution Time: 0.154 ms
+(10 rows)
+
+=== Query 2: budget spent, BEFORE indexes ===
+                                                                                                    QUERY PLAN                                                                                                     
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=7450.10..7450.11 rows=1 width=8) (actual time=33.152..33.546 rows=1 loops=1)
+   ->  Gather  (cost=1000.00..7450.10 rows=1 width=8) (actual time=33.145..33.538 rows=0 loops=1)
+         Workers Planned: 2
+         Workers Launched: 2
+         ->  Parallel Seq Scan on transactions  (cost=0.00..6450.00 rows=1 width=8) (actual time=24.038..24.039 rows=0 loops=3)
+               Filter: ((date >= '2026-01-01'::date) AND (date < '2026-02-01'::date) AND (user_id = 42) AND ((type)::text = 'expense'::text) AND ((category)::text = 'Food'::text) AND (currency = 'KRW'::bpchar))
+               Rows Removed by Filter: 100000
+ Planning Time: 0.454 ms
+ Execution Time: 33.609 ms
+(9 rows)
+
+=== Query 2: AFTER indexes ===
+                                                                QUERY PLAN                                                                 
+-------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=54.47..54.48 rows=1 width=8) (actual time=0.083..0.084 rows=1 loops=1)
+   ->  Bitmap Heap Scan on transactions  (cost=4.59..54.47 rows=1 width=8) (actual time=0.080..0.080 rows=0 loops=1)
+         Recheck Cond: ((user_id = 42) AND (date >= '2026-01-01'::date) AND (date < '2026-02-01'::date))
+         Filter: (((type)::text = 'expense'::text) AND ((category)::text = 'Food'::text) AND (currency = 'KRW'::bpchar))
+         Rows Removed by Filter: 15
+         Heap Blocks: exact=15
+         ->  Bitmap Index Scan on idx_transactions_user_date  (cost=0.00..4.58 rows=13 width=0) (actual time=0.018..0.018 rows=15 loops=1)
+               Index Cond: ((user_id = 42) AND (date >= '2026-01-01'::date) AND (date < '2026-02-01'::date))
+ Planning Time: 0.413 ms
+ Execution Time: 0.169 ms
+(10 rows)
+

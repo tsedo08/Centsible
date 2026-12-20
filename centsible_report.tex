@@ -1,0 +1,484 @@
+% !TEX program = xelatex
+% =====================================================================
+%  Term Project Final Report Template
+%
+%  1. Compile with XeLaTeX. (On Overleaf, change the project's compiler to XeLaTeX.)
+%  2. Replace "teamname" in the file name with your team name.
+%     e.g., teamname_report.tex -> dbking_report.tex
+%  3. Delete the gray guide text in parentheses (\guide{...}) and replace it with your content.
+%  4. Put figure files in the same docs/ folder as this .tex file, and give them English file names.
+%     When a figure is ready, delete the \figbox{...} line and remove the % in front of
+%     the \includegraphics line below it.
+%  5. In tables and body text, put a backslash in front of _, %, &, and #: write \_ \% \& \#
+%     (SQL inside Verbatim can be written as is.)
+%  6. The sample SQL only shows the format. Replace it with your own project's SQL.
+%  7. Parts marked [DB] (\dbopt{...}) are database-related. If your project does not use
+%     a database, you may delete those parts. Delete the [DB] marks themselves either way,
+%     just like the other guide text.
+% =====================================================================
+\documentclass[11pt,a4paper]{article}
+
+\usepackage{iftex}
+\ifXeTeX\else
+  \errmessage{Compile this file with XeLaTeX. On Overleaf, set the compiler of the project to XeLaTeX}
+  \csname @@end\endcsname
+\fi
+
+\usepackage{kotex}                 % Korean text support (Contents, Figure and Table stay in English)
+% Korean fonts: use the Noto CJK fonts if they exist; otherwise use the kotex default fonts (Un fonts).
+\IfFontExistsTF{Noto Serif CJK KR}{%
+  \setmainhangulfont{Noto Serif CJK KR}
+  \setsanshangulfont{Noto Sans CJK KR}
+  \setmonohangulfont{Noto Sans CJK KR}
+}{}
+
+\usepackage[margin=25mm]{geometry}
+\usepackage{graphicx}              % figures
+\usepackage{booktabs}              % horizontal rules in tables
+\usepackage{tabularx}              % tables that fit the text width
+\usepackage{xcolor}
+\usepackage{fvextra}               % SQL code (keeps the right order even with Korean text mixed in)
+\usepackage[hidelinks]{hyperref}   % table of contents and links
+
+% Look of SQL code blocks: \begin{Verbatim} ... \end{Verbatim}
+\fvset{frame=single, framesep=2mm, fontsize=\small, breaklines=true}
+
+\setcounter{tocdepth}{1}           % the table of contents shows section titles only
+
+% Placeholder for a figure
+\newcommand{\figbox}[1]{\fbox{\parbox[c][4.5cm][c]{0.9\linewidth}{\centering\small #1}}}
+
+\title{Term Project Final Report\\[6pt]\large Centsible: Personal Finance Tracker}
+\author{Centsible \quad [member names]}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\clearpage
+
+% =====================================================================
+\section{Overview}
+
+\subsection{Topic and Purpose}
+Centsible is a web application that helps people track their own money when it moves between several currencies, such as Korean won and Mongolian tugrik. Users keep a private account, record income and expenses, set monthly budgets, move MNT to KRW, and check exchange rates. It is built for students and families who send or receive money across borders and need one place to see their totals.
+
+\subsection{Main Features}
+\begin{itemize}
+  \item Accounts with email and password login, with private data per user (FEAT-01).
+  \item Income and expense entries in 49 currencies, with per-currency balances and custom categories (FEAT-02).
+  \item Monthly budgets per category and currency, with warnings at 80\% and 100\% (FEAT-03).
+  \item MNT to KRW transfers that cannot exceed the MNT balance (FEAT-04).
+  \item Monthly summary, recent entries, pie, donut, bar, and daily spending charts (FEAT-05).
+  \item Live exchange rates with a converter and a one-time update notice (FEAT-06).
+  \item Preferences: six languages, time zones with a live clock, dark or light theme, and a tip popup that can be turned off (FEAT-07).
+\end{itemize}
+
+\subsection{Runtime Environment}
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+Item & Details \\
+\midrule
+DBMS & PostgreSQL 16 \\
+Language and version & Python 3.13 (3.12 or newer) \\
+Frameworks and libraries & Flask 3.0, psycopg 3, Werkzeug, Gunicorn \\
+Where it runs & Local PostgreSQL 16 for development and testing; the lab server for the demo \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+% =====================================================================
+\section{Requirements and User Scenarios}
+
+\subsection{Requirements}
+\begin{center}
+\begin{tabularx}{\linewidth}{l X l}
+\toprule
+ID & Requirement & Related feature \\
+\midrule
+REQ-01 & Users sign up and log in with an email and a password of 8 or more characters & FEAT-01 \\
+REQ-02 & Users record income and expenses with date, currency, category, and amount, and can delete them & FEAT-02 \\
+REQ-03 & Users set monthly budgets and see warnings at 80\% and 100\% & FEAT-03 \\
+REQ-04 & Users move MNT to KRW, and a transfer cannot exceed the MNT balance & FEAT-04 \\
+REQ-05 & Users view monthly totals and charts & FEAT-05 \\
+REQ-06 & Users see live exchange rates and convert amounts & FEAT-06 \\
+REQ-07 & Balances stay correct when requests run at the same time or a write fails midway & FEAT-02, FEAT-04 \\
+REQ-08 & Invalid input is rejected and nothing is saved & FEAT-01, FEAT-02 \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{User Scenarios}
+
+\paragraph{Scenario 1: Record an expense and check the budget (normal case)}
+A user logs in and opens the dashboard for the current month. The user adds a 15,000 KRW Food expense with a note. The system saves the entry, subtracts the amount from the KRW balance, and updates the budget bar. When the Food total reaches 80\% of the budget, the dashboard shows ``Almost at limit.'' The user can delete the entry, and the balance returns to its earlier value.
+
+\paragraph{Scenario 2 (exception case): Duplicate email at sign-up}
+A visitor submits the sign-up form with an email that already exists. The system rejects the request with the message ``That email is already registered.'' No new row is written, and the visitor stays on the sign-up page. The same rule applies to a password shorter than 8 characters.
+
+\subsection{UML Diagrams}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.95\linewidth]{usecase.png}
+  \caption{Use case diagram}
+  \label{fig:usecase}
+\end{figure}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.6\linewidth]{sequence.png}
+  \caption{Sequence diagram of a transfer, including the transaction and rollback}
+  \label{fig:sequence}
+\end{figure}
+
+% =====================================================================
+\section{Database Design}
+
+\subsection{ERD}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{centsible_erd.pdf}
+  \caption{ERD}
+  \label{fig:erd}
+\end{figure}
+
+\subsection{Tables}
+
+\begin{table}[htbp]
+\centering
+\caption{The users table}
+\begin{tabularx}{\linewidth}{l l l X}
+\toprule
+Column & Type & Constraints & Description \\
+\midrule
+id & BIGSERIAL & PK & User number \\
+email & VARCHAR(255) & NOT NULL, UNIQUE, CHECK (position of ``@'' $>$ 1) & Login email \\
+password\_hash & TEXT & NOT NULL & Salted password hash (never the password) \\
+tz & VARCHAR(64) & NOT NULL, default Asia/Seoul & Time zone for display \\
+popup & SMALLINT & NOT NULL, default 1, CHECK (0 or 1) & Tip popup on or off \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{The accounts table}
+\begin{tabularx}{\linewidth}{l l l X}
+\toprule
+Column & Type & Constraints & Description \\
+\midrule
+user\_id & BIGINT & PK (with currency), FK to users, NOT NULL & Owner \\
+currency & CHAR(3) & PK (with user\_id), CHECK (three uppercase letters) & Currency code \\
+balance & DOUBLE PRECISION & NOT NULL, default 0 & Current balance in that currency \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{The transactions table}
+\begin{tabularx}{\linewidth}{l l l X}
+\toprule
+Column & Type & Constraints & Description \\
+\midrule
+id & BIGSERIAL & PK & Entry number \\
+user\_id & BIGINT & FK to users, NOT NULL, ON DELETE CASCADE & Owner \\
+date & DATE & NOT NULL & Date of the entry \\
+type & VARCHAR(10) & NOT NULL, CHECK (income or expense) & Kind of entry \\
+currency & CHAR(3) & NOT NULL, CHECK (three uppercase letters) & Currency code \\
+amount & DOUBLE PRECISION & NOT NULL, CHECK (amount $>$ 0) & Amount in the currency \\
+category & VARCHAR(40) & NOT NULL & Built-in or custom category \\
+note & VARCHAR(120) & NOT NULL, default empty text & Optional note (never NULL) \\
+created\_at & TIMESTAMP & NOT NULL, default current UTC time & When the entry was saved \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{The budgets table}
+\begin{tabularx}{\linewidth}{l l l X}
+\toprule
+Column & Type & Constraints & Description \\
+\midrule
+id & BIGSERIAL & PK & Budget number \\
+user\_id & BIGINT & FK to users, NOT NULL, ON DELETE CASCADE & Owner \\
+month & CHAR(7) & NOT NULL, CHECK (YYYY-MM) & Budget month \\
+category & VARCHAR(40) & NOT NULL, UNIQUE with user, month, currency & Category \\
+currency & CHAR(3) & NOT NULL, CHECK (three uppercase letters) & Currency code \\
+limit\_amount & DOUBLE PRECISION & NOT NULL, CHECK (limit $>$ 0) & Monthly limit \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{The transfers table}
+\begin{tabularx}{\linewidth}{l l l X}
+\toprule
+Column & Type & Constraints & Description \\
+\midrule
+id & BIGSERIAL & PK & Transfer number \\
+user\_id & BIGINT & FK to users, NOT NULL, ON DELETE CASCADE & Owner \\
+date & DATE & NOT NULL & Date of the transfer \\
+mnt\_amount & DOUBLE PRECISION & NOT NULL, CHECK ($>$ 0) & MNT sent \\
+rate & DOUBLE PRECISION & NOT NULL, CHECK ($>$ 0) & KRW per 1 MNT \\
+krw\_amount & DOUBLE PRECISION & NOT NULL, CHECK ($>$ 0) & KRW received \\
+note & VARCHAR(120) & NOT NULL, default empty text & Optional note \\
+created\_at & TIMESTAMP & NOT NULL, default current UTC time & When the transfer was saved \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{The custom\_categories table}
+\begin{tabularx}{\linewidth}{l l l X}
+\toprule
+Column & Type & Constraints & Description \\
+\midrule
+id & BIGSERIAL & PK & Category number \\
+user\_id & BIGINT & FK to users, NOT NULL, ON DELETE CASCADE & Owner \\
+name & VARCHAR(40) & NOT NULL, UNIQUE with user\_id & Category name typed by the user \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Normalization}
+The design satisfies third normal form (3NF). In each table, every non-key column depends only on that table's primary key. In \texttt{transactions}, the amount, category, and date depend on the entry number and nothing else. Balances are stored once, in \texttt{accounts}, keyed by user and currency, so no balance depends on another balance or is repeated elsewhere. Budgets are separate from entries, so a budget's limit does not depend on the transactions that count against it. Custom categories live in their own table. Every child table refers to \texttt{users} by a foreign key, so each fact is recorded in exactly one place.
+
+\subsection{Integrity Constraints}
+Primary keys identify each row. Foreign keys with \texttt{ON DELETE CASCADE} remove a user's data when the user is deleted. UNIQUE constraints prevent two budgets for the same user, month, category, and currency, and two categories with the same name for one user. CHECK constraints reject amounts of zero or less, unknown transaction types, and malformed currency codes or months. NOT NULL is used wherever a missing value would be wrong, and the note column defaults to an empty string instead of NULL. The excerpt below is from \texttt{sql/schema.sql}.
+
+\begin{Verbatim}
+CREATE TABLE IF NOT EXISTS transactions (
+  id BIGSERIAL PRIMARY KEY,
+  user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  date DATE NOT NULL,
+  type VARCHAR(10) NOT NULL CHECK (type IN ('income', 'expense')),
+  currency CHAR(3) NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
+  amount DOUBLE PRECISION NOT NULL CHECK (amount > 0),
+  category VARCHAR(40) NOT NULL,
+  note VARCHAR(120) NOT NULL DEFAULT '',
+  created_at TIMESTAMP NOT NULL DEFAULT (now() AT TIME ZONE 'UTC')
+);
+\end{Verbatim}
+
+% =====================================================================
+\section{Queries and Indexes}
+
+\subsection{Feature--Function--Query Mapping}
+The full lists are in the Features, Functions, and Queries sheets of \texttt{docs/centsible\_spec.xlsx}.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{l l l X}
+\toprule
+Feature & Function & Query & Description \\
+\midrule
+FEAT-01 & FUNC-01 & QRY-01 & Insert a new user and return its id \\
+FEAT-01 & FUNC-02 & QRY-02 & Find the user by email for login \\
+FEAT-02 & FUNC-03 & QRY-03 & Insert an income or expense entry \\
+FEAT-02 & FUNC-03 & QRY-04 & Make sure the currency account row exists \\
+FEAT-02 & FUNC-03 & QRY-05 & Apply the entry amount to the balance \\
+FEAT-02 & FUNC-04 & QRY-06 & Delete an entry and return its values \\
+FEAT-03 & FUNC-05 & QRY-09 & Create or update a monthly budget \\
+FEAT-04 & FUNC-06 & QRY-07 & Debit MNT only if the balance covers it \\
+FEAT-04 & FUNC-06 & QRY-08 & Record the transfer \\
+FEAT-05 & FUNC-07 & QRY-10 & Read the monthly entry list \\
+FEAT-05 & FUNC-07 & QRY-11 & Sum the budget spending for a category \\
+FEAT-02 & FUNC-03 & QRY-12 & Save a custom category once \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Key Queries}
+The three queries below are the core of the balance logic. Placeholders are shown as \texttt{\%s}, which is the form PostgreSQL receives.
+
+\begin{Verbatim}
+-- QRY-07: debit MNT only if the balance covers the amount (FUNC-06)
+UPDATE accounts SET balance = balance + %s
+WHERE user_id = %s AND currency = %s AND balance >= %s
+RETURNING balance;
+
+-- QRY-10: monthly entries for the dashboard (FUNC-07)
+SELECT * FROM transactions
+WHERE user_id = %s AND date >= %s AND date < %s
+ORDER BY date DESC, id DESC;
+
+-- QRY-09: create or update a monthly budget (FUNC-05)
+INSERT INTO budgets (user_id, month, category, currency, limit_amount)
+VALUES (%s, %s, %s, %s, %s)
+ON CONFLICT (user_id, month, category, currency)
+DO UPDATE SET limit_amount = excluded.limit_amount;
+\end{Verbatim}
+
+\subsection{Indexes and Execution Plans}
+Two indexes match the dashboard filters. \texttt{idx\_transactions\_user\_date} serves the monthly list (QRY-10). \texttt{idx\_transactions\_user\_category} serves the budget totals (QRY-11).
+
+\begin{Verbatim}
+CREATE INDEX idx_transactions_user_date ON transactions (user_id, date);
+CREATE INDEX idx_transactions_user_category ON transactions (user_id, category, currency);
+
+EXPLAIN ANALYZE
+SELECT * FROM transactions
+WHERE user_id = 42 AND date >= '2026-01-01' AND date < '2026-02-01'
+ORDER BY date DESC, id DESC;
+\end{Verbatim}
+
+The measurements below use 300,000 transactions for 1,000 users on PostgreSQL 16. The full output is in \texttt{docs/explain\_results.txt}.
+
+\begin{center}
+\begin{tabularx}{\linewidth}{l X X}
+\toprule
+Query & Before indexes & After indexes \\
+\midrule
+Monthly list (QRY-10) & 29.6 ms, parallel sequential scan of the whole table & 0.15 ms, bitmap index scan on \texttt{idx\_transactions\_user\_date} \\
+Budget total (QRY-11) & 33.6 ms, parallel sequential scan of the whole table & 0.17 ms, bitmap index scan on \texttt{idx\_transactions\_user\_category} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+The index helps because each query reads only one user's rows for one period. Without the index, PostgreSQL reads all 300,000 rows to find them.
+
+\subsection{SQL Injection Prevention}
+Every query passes user input as a parameter. The application writes SQL with \texttt{?} placeholders, and the database driver sends the values separately from the SQL text, so input is never read as SQL. The excerpt below is from \texttt{src/app.py}.
+
+\begin{Verbatim}
+class Db:
+    def execute(self, sql, params=()):
+        return self.conn.execute(sql.replace("?", "%s"), params)
+
+# add_transfer(): the form values reach the database only as parameters
+db.execute("""INSERT INTO transfers (user_id, date, mnt_amount, rate, krw_amount, note, created_at)
+              VALUES (?,?,?,?,?,?,?)""", (uid, date, mnt, rate, krw, note, utc_now_iso()))
+\end{Verbatim}
+
+The login form was tested with the input \texttt{' OR '1'='1}. The login was refused, and the message ``Wrong email or password'' appeared.
+
+% =====================================================================
+\section{Transactions and Concurrency}
+
+\subsection{Transaction Scope}
+Each operation that writes more than one row runs in one transaction, so either all of its writes are saved or none are. Adding an entry inserts the row and updates its balance (FUNC-03). Deleting an entry removes the row and reverses the balance change (FUNC-04). A transfer updates two balances and inserts a transfer row (FUNC-06). The transfer is the most complex case, and its statements are shown below.
+
+\begin{Verbatim}
+BEGIN;
+-- lock order is fixed: KRW first, then MNT
+INSERT INTO accounts (user_id, currency) VALUES (42, 'KRW') ON CONFLICT DO NOTHING;
+UPDATE accounts SET balance = balance + 200000 WHERE user_id = 42 AND currency = 'KRW';
+INSERT INTO accounts (user_id, currency) VALUES (42, 'MNT') ON CONFLICT DO NOTHING;
+UPDATE accounts SET balance = balance - 500000 WHERE user_id = 42 AND currency = 'MNT'
+  AND balance >= 500000 RETURNING balance;   -- no row returned: rollback
+INSERT INTO transfers (user_id, date, mnt_amount, rate, krw_amount, note, created_at)
+  VALUES (42, '2026-12-03', 500000, 0.4, 200000, 'Monthly support', now());
+COMMIT;
+\end{Verbatim}
+
+\subsection{Isolation Level}
+The application uses PostgreSQL's default isolation level, READ COMMITTED. Each statement sees the data that other transactions have already committed. The conditional balance update (QRY-07) checks its \texttt{balance >= ?} condition against the latest committed value of the row, so the balance check and the subtraction happen together. SERIALIZABLE would also work, but it requires the application to retry whenever PostgreSQL reports a serialization failure, and this application does not need that extra work for single-row updates.
+
+\subsection{Preventing Lost Updates}
+A lost update happens when two transactions read the same value, each compute a new value, and the second write overwrites the first. The demo showed this clearly. Fifty workers each subtracted 1 from a balance of 100 by reading the balance, waiting briefly, and writing the new value. The result was 90 and 94 in two runs, not 50, so 40 or more decrements were lost. The fix is a single atomic statement, \texttt{UPDATE accounts SET balance = balance - 1 WHERE ...}. The same fifty workers then produced exactly 50 with no errors. The same method is used for every balance change in the application.
+
+\subsection{Deadlock Handling}
+A deadlock happens when two transactions each hold a lock that the other needs. \texttt{move\_money()} avoids this by always locking the KRW account before the MNT account, so two transfers cannot wait on each other in a cycle. As a second safeguard, if PostgreSQL still reports a deadlock, the function rolls back and retries, up to three attempts. In the tests no real deadlock occurred, so the retry path was checked by code review and not by a live deadlock. The test sheet lists this as a design check.
+
+\subsection{Rollback on Failure}
+If any step of a transfer fails, the transaction is rolled back, and the database returns to the state before the transfer started. The demo stopped a transfer after the KRW balance had already changed. Afterwards, the MNT balance was 500 and the KRW balance was 0, the same as before, and the transfers table had no new row. Entries and deletions follow the same rule, so the balances and the records always agree.
+
+% =====================================================================
+\section{Test Results}
+
+\subsection{Test Specifications and Results}
+The test sheet is \texttt{docs/centsible\_spec.xlsx}. The checks were run by \texttt{src/demo.py} against PostgreSQL 16, using a database built from \texttt{sql/schema.sql} and \texttt{sql/seed.sql}.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{l l X X X c}
+\toprule
+ID & Requirement & Input & Expected result & Actual result & Pass \\
+\midrule
+TEST-01 & REQ-02 & Record income 1,000,000 KRW and expense 15,000 KRW & KRW balance 985,000 & 985,000 KRW & Yes \\
+TEST-02 & REQ-05 & Open the dashboard for the month & Food expense listed & Listed & Yes \\
+TEST-03 & REQ-02 & Delete the expense & Balance returns to 1,000,000 KRW & 1,000,000 KRW & Yes \\
+TEST-04 & REQ-07 & 50 read-then-write decrements from 100 & Lost updates appear & Result 90 to 94 & Yes \\
+TEST-05 & REQ-07 & 50 atomic decrements from 100 & Exactly 50 & 50, no errors & Yes \\
+TEST-06 & REQ-07 & 20 transfers and 20 expenses at the same time & MNT 700, KRW 80, no errors & MNT 700, KRW 80, 0 errors & Yes \\
+TEST-07 & REQ-07 & Review of the lock order in \texttt{move\_money} & KRW locked before MNT & Confirmed in code (design check) & Yes \\
+TEST-08 & REQ-08 & Negative amount $-5$ & Rejected, nothing saved & Rejected, row count unchanged & Yes \\
+TEST-09 & REQ-08 & Unknown currency XXX & Rejected, nothing saved & Rejected, row count unchanged & Yes \\
+TEST-10 & REQ-08 & SQL injection text in the login email & Login refused & ``Wrong email or password'' & Yes \\
+TEST-11 & REQ-01 & Sign up with an email already registered & Rejected with message & ``already registered'' & Yes \\
+TEST-12 & REQ-01 & Sign up with a 5-character password & Rejected with message & 8-character message & Yes \\
+TEST-13 & REQ-04 & Transfer 500 MNT with a 100 MNT balance & Rejected, balances unchanged & Rejected, MNT 100 & Yes \\
+TEST-14 & REQ-03 & Spend 120,000 KRW against a 100,000 KRW limit & ``Over budget'' shown & Shown & Yes \\
+TEST-15 & REQ-06 & Convert 10 USD to JPY at 150.2 & 1,502.00 JPY & 1,502.00 JPY & Yes \\
+TEST-16 & REQ-07 & Stop a transfer after the KRW update & Error raised & RuntimeError raised & Yes \\
+TEST-17 & REQ-07 & Balances after the stopped transfer & MNT 500, KRW 0 & MNT 500, KRW 0 & Yes \\
+TEST-18 & REQ-07 & Transfers table after the stopped transfer & No new row & No new row & Yes \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Results of the Demo Situations}
+
+\paragraph{Normal run and result verification}
+The demo signed up a user, recorded an income of 1,000,000 KRW and an expense of 15,000 KRW, and checked that the KRW balance was 985,000. It then confirmed that the dashboard listed the expense, deleted the expense, and checked that the balance returned to 1,000,000 KRW. The balances were read directly from the \texttt{accounts} table, so the check confirms what the database stored and not only what the page showed.
+
+\paragraph{Concurrent transactions}
+Fifty workers changed one balance at the same time. A read-then-write method lost updates, and a single atomic update kept all of them. Twenty transfers and twenty expenses ran together on one account. The final balances matched exactly (MNT 700 and KRW 80), with no errors.
+
+\paragraph{Invalid input}
+A negative amount and an unknown currency were both rejected, and the number of transaction rows did not change. A SQL injection string in the login form was treated as plain text, so no one was logged in. A duplicate email and a password under 8 characters were rejected with messages. A transfer larger than the MNT balance was refused, and the balance was unchanged.
+
+\paragraph{Interruption during execution (rollback)}
+The demo stopped a transfer after the KRW balance had been updated. The database raised an error, both balances were unchanged, and no transfer row was saved.
+
+\begin{figure}[htbp]
+  \centering
+  \fbox{\parbox[c][4.5cm][c]{0.9\linewidth}{\centering\small Screenshot of the demo run from the recording (replace this box)}}
+  % \includegraphics[width=0.8\linewidth]{demo_screenshot.png}
+  \caption{Demo run output}
+  \label{fig:demo}
+\end{figure}
+
+The demo output below is the actual result of the run recorded in \texttt{docs/test\_results.txt}.
+
+\begin{Verbatim}
+[PASS] Normal: expense and income update the KRW balance (balance 985,000 KRW)
+[PASS] Normal: deleting an expense restores the balance (balance 1,000,000 KRW)
+[PASS] Concurrency: read-then-write loses updates (got 94; expected 50)
+[PASS] Concurrency: single atomic UPDATE keeps every decrement (expected 50; got 50)
+[PASS] Concurrency: 20 transfers and 20 expenses at once keep the balances exact
+[PASS] Invalid: negative amount is rejected and nothing is saved
+[PASS] Invalid: SQL injection text in the login form does not log anyone in
+[PASS] Invalid: transfer larger than the balance is rejected (balance unchanged)
+[PASS] Budget: spending above 100% of the limit shows 'Over budget'
+[PASS] Exchange rates: 10 USD converts to 1,502.00 JPY at the fetched rate
+[PASS] Rollback: interruption after the KRW update raises an error
+[PASS] Rollback: MNT and KRW balances return to their values (MNT 500, KRW 0)
+[PASS] Rollback: no transfer row is left behind
+18/18 checks passed
+\end{Verbatim}
+
+% =====================================================================
+\section{Conclusion}
+Centsible meets all eight requirements in the Requirements sheet. Balances stay correct under concurrent use and after a failure, and invalid input is rejected without writing anything.
+
+\textbf{Limitations.} Money amounts use \texttt{DOUBLE PRECISION}. \texttt{NUMERIC} is more exact and would be the better choice for real money. The deadlock retry path was verified by code review and not by a live deadlock. Exchange rates come from a free source that updates about once a day and may be blocked on some hosts. The live website on a free hosting plan does not yet use this PostgreSQL version.
+
+\textbf{Possible improvements.} Switch money columns to \texttt{NUMERIC}, add a stress test that forces real deadlocks, show balances on the dashboard, and add passwordless email login.
+
+% =====================================================================
+\appendix
+\section{Repository and Demo Video}
+\begin{itemize}
+  \item Repository: \url{https://github.com/ID/REPO}
+  \item Demo video: \url{https://youtu.be/VIDEO}
+\end{itemize}
+
+\end{document}

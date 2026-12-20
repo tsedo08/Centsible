@@ -6,7 +6,8 @@ import json
 import time
 import urllib.request
 import os
-import sqlite3
+import psycopg
+from psycopg.rows import dict_row
 import datetime as dt
 from functools import wraps
 from zoneinfo import ZoneInfo, available_timezones
@@ -15,7 +16,7 @@ from flask import Flask, g, flash, redirect, render_template_string, request, se
 from jinja2 import DictLoader
 from werkzeug.security import generate_password_hash, check_password_hash
 
-DB_PATH = os.environ.get("DB_PATH", "finance.db")
+DATABASE_URL = os.environ.get("DATABASE_URL", "")
 CURRENCIES = ["KRW", "MNT", "USD", "EUR", "JPY", "CNY", "GBP", "AUD", "CAD", "CHF", "HKD", "SGD", "NZD",
               "INR", "PKR", "BDT", "LKR", "NPR", "THB", "VND", "IDR", "MYR", "PHP", "TWD", "KZT", "RUB",
               "UAH", "TRY", "AED", "SAR", "QAR", "KWD", "ILS", "EGP", "ZAR", "NGN", "KES", "MXN", "BRL",
@@ -78,6 +79,8 @@ STRINGS = {
     "from_currency": ("From", "Аль валютаас", "보내는 통화", "从", "De", "De"),
     "to_currency": ("To", "Аль валют руу", "받는 통화", "到", "A", "Vers"),
     "convert": ("Convert", "Хөрвүүлэх", "변환", "换算", "Convertir", "Convertir"),
+    "transfer_saved": ("Transfer saved.", "Шилжүүлэг хадгалагдлаа.", "송금이 저장되었습니다.", "转账已保存。", "Transferencia guardada.", "Transfert enregistré."),
+    "err_balance": ("Not enough MNT balance for this transfer.", "MNT үлдэгдэл хүрэлцэхгүй байна.", "MNT 잔액이 부족합니다.", "MNT 余额不足。", "Saldo de MNT insuficiente.", "Solde MNT insuffisant."),
     "dashboard": ("Dashboard", "Хяналтын самбар", "대시보드", "仪表板", "Panel", "Tableau de bord"),
     "settings": ("Settings", "Тохиргоо", "설정", "设置", "Configuración", "Paramètres"),
     "logout": ("Log out", "Гарах", "로그아웃", "退出", "Cerrar sesión", "Se déconnecter"),
@@ -427,9 +430,10 @@ def money(value, currency):
 
 
 @app.template_filter("localtime")
-def localtime(iso_utc, tz=None):
+def localtime(stamp, tz=None):
     tz = tz or current_tz()
-    d = dt.datetime.fromisoformat(iso_utc).replace(tzinfo=dt.timezone.utc)
+    d = stamp if isinstance(stamp, dt.datetime) else dt.datetime.fromisoformat(stamp)
+    d = d.replace(tzinfo=dt.timezone.utc)
     return d.astimezone(ZoneInfo(tz)).strftime("%Y-%m-%d %H:%M")
 
 
@@ -529,10 +533,22 @@ QUOTES = [
 
 
 # ---------- database ----------
+class Db:
+    """Small wrapper: the SQL keeps ? placeholders, which are converted to PostgreSQL's %s."""
+
+    def __init__(self, conn):
+        self.conn = conn
+
+    def execute(self, sql, params=()):
+        return self.conn.execute(sql.replace("?", "%s"), params)
+
+    def commit(self):
+        self.conn.commit()
+
+
 def get_db():
     if "db" not in g:
-        g.db = sqlite3.connect(DB_PATH)
-        g.db.row_factory = sqlite3.Row
+        g.db = Db(psycopg.connect(DATABASE_URL, row_factory=dict_row))
     return g.db
 
 
@@ -540,45 +556,120 @@ def get_db():
 def close_db(_exc):
     db = g.pop("db", None)
     if db is not None:
-        db.close()
+        db.conn.close()
 
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
-  id INTEGER PRIMARY KEY,
-  email TEXT UNIQUE NOT NULL,
+  id BIGSERIAL PRIMARY KEY,
+  email VARCHAR(255) NOT NULL UNIQUE CHECK (position('@' IN email) > 1),
   password_hash TEXT NOT NULL,
-  tz TEXT NOT NULL DEFAULT 'Asia/Seoul');
+  tz VARCHAR(64) NOT NULL DEFAULT 'Asia/Seoul',
+  popup SMALLINT NOT NULL DEFAULT 1 CHECK (popup IN (0, 1))
+);
+CREATE TABLE IF NOT EXISTS accounts (
+  user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  currency CHAR(3) NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
+  balance DOUBLE PRECISION NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, currency)
+);
 CREATE TABLE IF NOT EXISTS transactions (
-  id INTEGER PRIMARY KEY,
-  user_id INTEGER NOT NULL REFERENCES users(id),
-  date TEXT NOT NULL, type TEXT NOT NULL, currency TEXT NOT NULL,
-  amount REAL NOT NULL, category TEXT NOT NULL, note TEXT DEFAULT '',
-  created_at TEXT NOT NULL);
+  id BIGSERIAL PRIMARY KEY,
+  user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  date DATE NOT NULL,
+  type VARCHAR(10) NOT NULL CHECK (type IN ('income', 'expense')),
+  currency CHAR(3) NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
+  amount DOUBLE PRECISION NOT NULL CHECK (amount > 0),
+  category VARCHAR(40) NOT NULL,
+  note VARCHAR(120) NOT NULL DEFAULT '',
+  created_at TIMESTAMP NOT NULL DEFAULT (now() AT TIME ZONE 'UTC')
+);
+CREATE INDEX IF NOT EXISTS idx_transactions_user_date ON transactions (user_id, date);
+CREATE INDEX IF NOT EXISTS idx_transactions_user_category ON transactions (user_id, category, currency);
 CREATE TABLE IF NOT EXISTS budgets (
-  id INTEGER PRIMARY KEY,
-  user_id INTEGER NOT NULL REFERENCES users(id),
-  month TEXT NOT NULL, category TEXT NOT NULL, currency TEXT NOT NULL,
-  limit_amount REAL NOT NULL,
-  UNIQUE(user_id, month, category, currency));
+  id BIGSERIAL PRIMARY KEY,
+  user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  month CHAR(7) NOT NULL CHECK (month ~ '^[0-9]{4}-[0-9]{2}$'),
+  category VARCHAR(40) NOT NULL,
+  currency CHAR(3) NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
+  limit_amount DOUBLE PRECISION NOT NULL CHECK (limit_amount > 0),
+  UNIQUE (user_id, month, category, currency)
+);
 CREATE TABLE IF NOT EXISTS transfers (
-  id INTEGER PRIMARY KEY,
-  user_id INTEGER NOT NULL REFERENCES users(id),
-  date TEXT NOT NULL, mnt_amount REAL NOT NULL, rate REAL NOT NULL,
-  krw_amount REAL NOT NULL, note TEXT DEFAULT '', created_at TEXT NOT NULL);
+  id BIGSERIAL PRIMARY KEY,
+  user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  date DATE NOT NULL,
+  mnt_amount DOUBLE PRECISION NOT NULL CHECK (mnt_amount > 0),
+  rate DOUBLE PRECISION NOT NULL CHECK (rate > 0),
+  krw_amount DOUBLE PRECISION NOT NULL CHECK (krw_amount > 0),
+  note VARCHAR(120) NOT NULL DEFAULT '',
+  created_at TIMESTAMP NOT NULL DEFAULT (now() AT TIME ZONE 'UTC')
+);
 CREATE TABLE IF NOT EXISTS custom_categories (
-  id INTEGER PRIMARY KEY,
-  user_id INTEGER NOT NULL REFERENCES users(id),
-  name TEXT NOT NULL,
-  UNIQUE(user_id, name));
+  id BIGSERIAL PRIMARY KEY,
+  user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name VARCHAR(40) NOT NULL,
+  UNIQUE (user_id, name)
+);
 """
-with app.app_context():
-    get_db().executescript(SCHEMA)
-    try:
-        get_db().execute("ALTER TABLE users ADD COLUMN popup INTEGER NOT NULL DEFAULT 1")
-        get_db().commit()
-    except sqlite3.OperationalError:
-        pass
+
+
+class InsufficientBalance(Exception):
+    pass
+
+
+MAX_RETRIES = 3
+
+
+def ensure_account(db, uid, currency):
+    db.execute("INSERT INTO accounts (user_id, currency) VALUES (?,?) ON CONFLICT (user_id, currency) DO NOTHING",
+               (uid, currency))
+
+
+def move_money(uid, date, mnt, rate, note, fail_after=None):
+    """Move MNT to KRW as one transaction. Retries if PostgreSQL reports a deadlock."""
+    krw = round(mnt * rate, 2)
+    for attempt in range(MAX_RETRIES):
+        conn = psycopg.connect(DATABASE_URL, row_factory=dict_row)
+        db = Db(conn)
+        try:
+            # Both accounts are always locked in the same order (KRW, then MNT),
+            # so two transfers can never wait on each other in a cycle.
+            for cur_code, delta in sorted([("KRW", krw), ("MNT", -mnt)]):
+                ensure_account(db, uid, cur_code)
+                if delta < 0:
+                    # Conditional update: it only succeeds when the balance covers the amount.
+                    row = db.execute("""UPDATE accounts SET balance = balance + ?
+                                        WHERE user_id=? AND currency=? AND balance >= ?
+                                        RETURNING balance""", (delta, uid, cur_code, -delta)).fetchone()
+                    if row is None:
+                        raise InsufficientBalance()
+                else:
+                    db.execute("UPDATE accounts SET balance = balance + ? WHERE user_id=? AND currency=?",
+                               (delta, uid, cur_code))
+                if fail_after == cur_code:
+                    raise RuntimeError("simulated interruption")
+            db.execute("""INSERT INTO transfers (user_id, date, mnt_amount, rate, krw_amount, note, created_at)
+                          VALUES (?,?,?,?,?,?,?)""", (uid, date, mnt, rate, krw, note, utc_now_iso()))
+            conn.commit()
+            return
+        except psycopg.errors.DeadlockDetected:
+            conn.rollback()
+            if attempt == MAX_RETRIES - 1:
+                raise
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+
+def init_db():
+    with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
+        conn.execute(SCHEMA)
+
+
+init_db()
 
 
 # ---------- helpers ----------
@@ -641,12 +732,13 @@ def signup():
         else:
             db = get_db()
             try:
-                cur = db.execute("INSERT INTO users (email, password_hash) VALUES (?,?)",
+                cur = db.execute("INSERT INTO users (email, password_hash) VALUES (?,?) RETURNING id",
                                  (email, generate_password_hash(pw)))
+                session["uid"] = cur.fetchone()["id"]
                 db.commit()
-                session["uid"] = cur.lastrowid
                 return redirect(url_for("dashboard"))
-            except sqlite3.IntegrityError:
+            except psycopg.errors.UniqueViolation:
+                db.conn.rollback()
                 flash(t("err_email_taken"))
     return render_template_string(AUTH, title=t("signup"), heading=t("create_account"),
                                   alt_url=url_for("login"), alt_text=t("have_account"))
@@ -695,7 +787,7 @@ def dashboard():
         totals[tx["currency"]]["inc" if tx["type"] == "income" else "exp"] += tx["amount"]
         if tx["type"] == "expense" and tx["currency"] == cur:
             by_cat[tx["category"]] = by_cat.get(tx["category"], 0) + tx["amount"]
-            by_day[tx["date"]] = by_day.get(tx["date"], 0) + tx["amount"]
+            by_day[str(tx["date"])] = by_day.get(str(tx["date"]), 0) + tx["amount"]
 
     pie_items = sorted(by_cat.items(), key=lambda x: -x[1])
     pie_total = sum(v for _, v in pie_items)
@@ -713,10 +805,10 @@ def dashboard():
     budgets = []
     for b in db.execute("SELECT * FROM budgets WHERE user_id=? AND month=? ORDER BY category",
                         (user["id"], month)).fetchall():
-        spent = db.execute("""SELECT COALESCE(SUM(amount),0) FROM transactions
+        spent = db.execute("""SELECT COALESCE(SUM(amount),0)::float8 AS spent FROM transactions
                               WHERE user_id=? AND type='expense' AND category=? AND currency=?
                               AND date>=? AND date<?""",
-                           (user["id"], b["category"], b["currency"], start, end)).fetchone()[0]
+                           (user["id"], b["category"], b["currency"], start, end)).fetchone()["spent"]
         pct = spent / b["limit_amount"] * 100 if b["limit_amount"] else 0
         budgets.append({**dict(b), "spent": spent, "pct": round(pct)})
     over_count = sum(1 for b in budgets if b["pct"] >= 100)
@@ -773,7 +865,7 @@ def add_tx():
         custom = f.get("custom_category", "").strip()[:40]
         if category == "Other" and custom:
             category = custom
-            db.execute("INSERT OR IGNORE INTO custom_categories (user_id, name) VALUES (?,?)",
+            db.execute("INSERT INTO custom_categories (user_id, name) VALUES (?,?) ON CONFLICT (user_id, name) DO NOTHING",
                        (session["uid"], custom))
         if amount <= 0 or f["type"] not in ("income", "expense") \
            or f["currency"] not in CURRENCIES or category not in all_categories():
@@ -781,11 +873,20 @@ def add_tx():
     except (KeyError, ValueError):
         flash(t("err_tx"))
         return redirect(url_for("dashboard"))
-    db.execute("""INSERT INTO transactions (user_id, date, type, currency, amount, category, note, created_at)
-                  VALUES (?,?,?,?,?,?,?,?)""",
-               (session["uid"], date, f["type"], f["currency"], amount, category,
-                f.get("note", "").strip()[:120], utc_now_iso()))
-    db.commit()
+    uid, currency = session["uid"], f["currency"]
+    delta = amount if f["type"] == "income" else -amount
+    try:
+        db.execute("""INSERT INTO transactions (user_id, date, type, currency, amount, category, note, created_at)
+                      VALUES (?,?,?,?,?,?,?,?)""",
+                   (uid, date, f["type"], currency, amount, category,
+                    f.get("note", "").strip()[:120], utc_now_iso()))
+        ensure_account(db, uid, currency)
+        db.execute("UPDATE accounts SET balance = balance + ? WHERE user_id=? AND currency=?",
+                   (delta, uid, currency))
+        db.commit()
+    except Exception:
+        db.conn.rollback()
+        raise
     return redirect(url_for("dashboard", month=date[:7]))
 
 
@@ -793,8 +894,19 @@ def add_tx():
 @login_required
 def delete_tx(tx_id):
     db = get_db()
-    db.execute("DELETE FROM transactions WHERE id=? AND user_id=?", (tx_id, session["uid"]))
-    db.commit()
+    uid = session["uid"]
+    try:
+        row = db.execute("DELETE FROM transactions WHERE id=? AND user_id=? RETURNING type, currency, amount",
+                         (tx_id, uid)).fetchone()
+        if row is not None:
+            delta = -row["amount"] if row["type"] == "income" else row["amount"]
+            ensure_account(db, uid, row["currency"])
+            db.execute("UPDATE accounts SET balance = balance + ? WHERE user_id=? AND currency=?",
+                       (delta, uid, row["currency"]))
+        db.commit()
+    except Exception:
+        db.conn.rollback()
+        raise
     return redirect(url_for("dashboard"))
 
 
@@ -834,11 +946,11 @@ def add_transfer():
     except (KeyError, ValueError):
         flash(t("err_transfer"))
         return redirect(url_for("dashboard"))
-    db = get_db()
-    db.execute("""INSERT INTO transfers (user_id, date, mnt_amount, rate, krw_amount, note, created_at)
-                  VALUES (?,?,?,?,?,?,?)""",
-               (session["uid"], date, mnt, rate, mnt * rate, f.get("note", "").strip()[:120], utc_now_iso()))
-    db.commit()
+    try:
+        move_money(session["uid"], date, mnt, rate, f.get("note", "").strip()[:120])
+        flash(t("transfer_saved"))
+    except InsufficientBalance:
+        flash(t("err_balance"))
     return redirect(url_for("dashboard", month=date[:7]))
 
 
